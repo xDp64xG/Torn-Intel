@@ -62,8 +62,7 @@ Reference/click_automator.py
 Reference/click_automator_config.json
 Reference/README.MD
 Reference/requirements.txt
-/tests
-/tests
+
 
 # Single-instance locks for the Discord bot / revive listener
 data/*.lock
