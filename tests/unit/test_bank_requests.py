@@ -1,0 +1,204 @@
+import sys
+import sqlite3
+from pathlib import Path
+from types import SimpleNamespace
+
+from cryptography.fernet import Fernet
+
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from repositories.bank_request_repository import BankRequestRepository
+from services.discord_bot_service import (
+    ReviveDiscordStore,
+    _factions_for_member_roles,
+    _torn_member_ids_for_name,
+    validate_user_api_key,
+)
+from services.database import Database
+
+
+class _Logger:
+    def success(self, *_args, **_kwargs):
+        pass
+
+
+def test_bank_request_repository_migrates_legacy_table_and_normalizes_faction(tmp_path):
+    class _Settings:
+        database_path = tmp_path / "bank-requests.db"
+
+    database = Database(_Settings(), _Logger())
+    database.execute(
+        """
+        CREATE TABLE bank_requests (
+            request_id TEXT PRIMARY KEY,
+            requester_id INTEGER,
+            requester_name TEXT NOT NULL,
+            amount INTEGER NOT NULL,
+            source TEXT,
+            notes TEXT,
+            status TEXT NOT NULL DEFAULT 'pending',
+            raw_payload TEXT,
+            created_at INTEGER NOT NULL,
+            discord_posted_at INTEGER,
+            channel_id TEXT,
+            message_id TEXT
+        )
+        """
+    )
+    database.execute(
+        "INSERT INTO bank_requests (request_id, requester_name, amount, created_at) VALUES (?, ?, ?, ?)",
+        ("legacy", "OldUser", 100, 1),
+    )
+    database.commit()
+
+    repository = BankRequestRepository(database)
+    legacy = database.select("SELECT faction_tag FROM bank_requests WHERE request_id = ?", ("legacy",))[0]
+    created = repository.create_request({
+        "requester_id": 123,
+        "requester_name": "NewUser",
+        "amount": 250,
+        "faction_tag": "gth",
+    })
+
+    assert legacy["faction_tag"] == "GTS"
+    assert created["faction_tag"] == "GTH"
+    database.close()
+
+
+def test_withdraw_faction_is_resolved_only_from_one_matching_role():
+    settings = SimpleNamespace(
+        list_factions=lambda: [
+            SimpleNamespace(tag="GTS", name="Glory to Saints", role_name="Saints"),
+            SimpleNamespace(tag="GTH", name="Glory to Heroes", role_name="Spartan"),
+        ]
+    )
+    saints = SimpleNamespace(name="saints")
+    spartan = SimpleNamespace(name="Spartan")
+    banker = SimpleNamespace(name="Bankers")
+
+    assert [item.tag for item in _factions_for_member_roles(settings, [saints, banker])] == ["GTS"]
+    assert [item.tag for item in _factions_for_member_roles(settings, [spartan])] == ["GTH"]
+    assert [item.tag for item in _factions_for_member_roles(settings, [saints, spartan])] == ["GTS", "GTH"]
+    assert _factions_for_member_roles(settings, [banker]) == []
+
+
+def test_discord_withdraw_request_is_stored_for_selected_faction(tmp_path):
+    store = ReviveDiscordStore(tmp_path / "discord-withdraw.db")
+    row = store.create_bank_request(
+        requester_id=12345,
+        requester_name="SaintsMember",
+        amount=500000,
+        faction_tag="GTS",
+    )
+
+    pending = store.list_unposted_bank_requests()
+    assert row["faction_tag"] == "GTS"
+    assert len(pending) == 1
+    assert pending[0]["requester_id"] == 12345
+    assert pending[0]["amount"] == 500000
+
+
+def test_discord_withdraw_is_idempotent_by_interaction_not_amount(tmp_path):
+    store = ReviveDiscordStore(tmp_path / "withdraw-idempotency.db")
+
+    def create(target: ReviveDiscordStore, interaction_id: int):
+        return target.create_bank_request(
+            requester_id=12345, requester_name="Member", amount=500000, faction_tag="GTS",
+            interaction_id=interaction_id,
+        )
+
+    first = create(store, 111)
+    reopened = ReviveDiscordStore(store.database_path)
+    repeated = create(reopened, 111)
+    separate = create(reopened, 222)
+
+    assert first["request_id"] == repeated["request_id"]
+    assert first["request_id"] != separate["request_id"]
+    assert len(store.list_unposted_bank_requests()) == 2
+
+
+def test_add_display_name_lookup_requires_unique_exact_torn_name():
+    roster = {
+        "members": {
+            "123": {"id": 123, "name": "PlayerOne"},
+            "456": {"id": 456, "name": "PlayerOneAlt"},
+            "bad": {"id": "not-an-id", "name": "PlayerOne"},
+        }
+    }
+    duplicate_roster = {"members": [{"id": 789, "name": "PLAYERONE"}]}
+
+    assert _torn_member_ids_for_name(roster, " playerone ") == {123}
+    assert _torn_member_ids_for_name(duplicate_roster, "PlayerOne") == {789}
+    assert _torn_member_ids_for_name(roster, "Player") == set()
+
+
+def test_user_api_key_must_match_linked_torn_identity(monkeypatch):
+    class _Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            pass
+
+        def read(self):
+            return b'{"player_id": 456, "name": "OtherPlayer"}'
+
+    monkeypatch.setattr("services.faction_alerts.urlopen", lambda *_args, **_kwargs: _Response())
+
+    try:
+        validate_user_api_key("test-api-key", 123, 456, "https://api.torn.com")
+    except ValueError as exc:
+        assert "does not belong" in str(exc)
+    else:
+        raise AssertionError("key belonging to another Torn identity was accepted")
+
+
+def test_user_api_key_is_encrypted_and_od_baseline_is_retrievable(tmp_path):
+    api_key = "secret-test-api-key"
+    encryption_key = Fernet.generate_key().decode("ascii")
+    database_path = tmp_path / "user-api-keys.db"
+    store = ReviveDiscordStore(database_path, api_key_encryption_key=encryption_key)
+    store.set_user_torn_id(10, 123)
+    store.set_user_api_key(10, 123, 456, "gth", api_key, "Member", 7)
+
+    with sqlite3.connect(database_path) as conn:
+        ciphertext = conn.execute(
+            "SELECT api_key_ciphertext FROM discord_user_api_keys WHERE discord_user_id = ?",
+            ("10",),
+        ).fetchone()[0]
+
+    assert ciphertext != api_key
+    keys = store.get_user_api_keys_for_faction(456)
+    baseline = store.get_od_baseline(456, 123)
+    assert len(keys) == 1
+    assert keys[0]["api_key"] == api_key
+    assert keys[0]["faction_tag"] == "GTH"
+    assert baseline == {"user_name": "Member", "last_known_od_count": 7, "source": "personal key"}
+
+    store.set_user_api_key(10, 123, 456, "gth", "rotated-key", "Member", 9)
+    assert store.get_od_baseline(456, 123)["last_known_od_count"] == 9
+
+    store.set_user_torn_id(10, 789)
+    assert store.get_user_api_keys_for_faction(456) == []
+
+
+def test_legacy_od_baseline_migration_preserves_count_but_does_not_guess_source(tmp_path):
+    path = tmp_path / "legacy-od.db"
+    with sqlite3.connect(path) as conn:
+        conn.execute("""
+            CREATE TABLE od_tracker_users (
+                faction_id INTEGER, faction_tag TEXT, torn_user_id INTEGER, user_name TEXT,
+                last_known_od_count INTEGER, updated_at INTEGER,
+                PRIMARY KEY (faction_id, torn_user_id)
+            )
+        """)
+        conn.execute("INSERT INTO od_tracker_users VALUES (99, 'GTS', 11, 'Member', 10, 123)")
+    store = ReviveDiscordStore(path)
+    assert store.get_od_baseline(99, 11) == {
+        "user_name": "Member", "last_known_od_count": 10, "source": None,
+    }
+    store.set_od_baseline(99, "GTS", 11, "Member", 34, source="personal key")
+    reopened = ReviveDiscordStore(path)
+    assert reopened.get_od_baseline(99, 11)["source"] == "personal key"

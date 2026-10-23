@@ -262,6 +262,52 @@ def test_track_flying_delays_does_not_resolve_on_empty_snapshot(tmp_path):
     database.close()
 
 
+def test_hospitalized_member_delays_ready_crime_until_discharged(tmp_path):
+    repo, database = _build_repo(tmp_path)
+    members = [{
+        "user_id": 404, "user_name": "Patient", "position": "Member", "is_in_oc": 1,
+        "status_state": "Hospital", "status_description": "In hospital for 1 hr 5 mins",
+        "last_action": 0, "updated_at": 1000,
+    }]
+    slots = [{
+        "crime_id": 888, "crime_name": "Pet Project", "difficulty": 3, "status": "Planning",
+        "user_id": 404, "user_name": "Patient", "slot_position": "Kidnapper",
+    }]
+    status_rows = [{"crime_id": 888, "status": "Planning", "ready_at": 1000}]
+
+    assert repo.track_flying_delays(slots, members, crime_status_rows=status_rows, observed_at=1000) == {
+        "active": 1, "started": 1, "resolved": 0,
+    }
+    active = repo.active_delay_events(limit=10)[0]
+    assert active["delaying_user_names"] == "Patient"
+    assert active["delaying_states"] == "In hospital for 1 hr 5 mins"
+
+    members[0].update(status_state="Okay", status_description="Okay")
+    summary = repo.track_flying_delays(slots, members, crime_status_rows=status_rows, observed_at=1600)
+    assert summary == {"active": 0, "started": 0, "resolved": 1}
+    assert int(repo.resolved_delay_events(limit=10)[0]["duration_seconds"]) == 600
+
+    database.close()
+
+
+def test_okay_member_does_not_delay_ready_crime(tmp_path):
+    repo, database = _build_repo(tmp_path)
+    members = [{
+        "user_id": 505, "user_name": "Ready", "position": "Member", "is_in_oc": 1,
+        "status_state": "Okay", "status_description": "Okay", "last_action": 0, "updated_at": 1000,
+    }]
+    slots = [{
+        "crime_id": 889, "crime_name": "Pet Project", "difficulty": 3, "status": "Planning",
+        "user_id": 505, "user_name": "Ready", "slot_position": "Kidnapper",
+    }]
+    summary = repo.track_flying_delays(
+        slots, members, crime_status_rows=[{"crime_id": 889, "status": "Planning", "ready_at": 1000}],
+        observed_at=1000,
+    )
+    assert summary == {"active": 0, "started": 0, "resolved": 0}
+    database.close()
+
+
 def test_parse_slots_preserves_assigned_members_without_item_requirement():
     from modules.crimes.parser import CrimeParser
 

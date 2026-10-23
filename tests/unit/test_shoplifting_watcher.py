@@ -1,5 +1,9 @@
 from pathlib import Path
 import sys
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -171,3 +175,46 @@ def test_validate_watch_list_reports_unknown_security():
 
     assert titles == ("Four cameras",)
     assert unknown == ("One guard",)
+
+
+@pytest.mark.parametrize("trigger", ["any", "all", "cameras"])
+@pytest.mark.parametrize("invalid", [
+    {},
+    {"shoplifting": {}},
+    {"shoplifting": {"cyber_force": []}},
+    {"shoplifting": {"cyber_force": [{"title": "One guard", "disabled": False}]}},
+    {"shoplifting": {"cyber_force": [
+        {"title": "Two cameras", "disabled": None}, {"title": "One guard", "disabled": False},
+    ]}},
+])
+def test_incomplete_shoplifting_response_does_not_rearm_alert(trigger, invalid):
+    payload = {"shoplifting": {"cyber_force": [
+        {"title": "Two cameras", "disabled": True}, {"title": "One guard", "disabled": True},
+    ]}}
+    _, state, _ = ShopliftingWatcher.evaluate_area(payload, "cyber_force", None, trigger=trigger)
+    with pytest.raises(ValueError, match="security"):
+        ShopliftingWatcher.evaluate_area(invalid, "cyber_force", state, trigger=trigger)
+    assert ShopliftingWatcher.evaluate_area(payload, "cyber_force", state, trigger=trigger)[0] is False
+
+
+def test_cli_shoplifting_state_survives_restart(monkeypatch, tmp_path):
+    settings = SimpleNamespace(
+        database_path=tmp_path / "cli.db", shoplifting_api_key="test-key", api_key="",
+        shoplifting_webhook_url="https://example.invalid", shoplifting_mention="",
+        shoplifting_poll_seconds=30,
+    )
+    payload = {"shoplifting": {
+        area: [{"title": title, "disabled": True} for title in config["obstacles"]]
+        for area, config in ShopliftingWatcher.AREAS.items()
+    }}
+    monkeypatch.setattr(ShopliftingWatcher, "_fetch_shoplifting", lambda *_args: payload)
+    send = Mock()
+    monkeypatch.setattr(ShopliftingWatcher, "_send_alert", send)
+    first = ShopliftingWatcher(settings, None, Mock())
+    monkeypatch.setattr("services.shoplifting_watcher.time.sleep", lambda _: first.stop())
+    first.start()
+    assert send.call_count == len(ShopliftingWatcher.AREAS)
+    second = ShopliftingWatcher(settings, None, Mock())
+    monkeypatch.setattr("services.shoplifting_watcher.time.sleep", lambda _: second.stop())
+    second.start()
+    assert send.call_count == len(ShopliftingWatcher.AREAS)

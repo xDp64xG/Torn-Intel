@@ -170,10 +170,16 @@ Output formatting:
 - The percentage in `/ti_revive_logs` is the recorded chance **at that historical attempt**, not a current chance estimate.
 - The Discord bot can also poll `sync crimes --mode live` and post OC delay start/resolve alerts for flying members when `TORN_DISCORD_OC_DELAY_CHANNEL_ID` or `/ti_oc_delay_channel` is configured.
 
+Overdose alerts:
+- The tracker prefers member keys submitted with `/ti_add_api_key`, falling back to faction contributors when a personal read is unavailable.
+- Personal lifetime overdose totals and faction contribution totals are different counters. A baseline records its source; switching sources (including a temporary key failure and recovery) seeds a new baseline without reporting the difference as overdoses.
+- On the first poll after upgrading, legacy baselines with an unknown source are also re-seeded without alerts. Subsequent increases from the same source produce normal delta alerts. Decreased same-source readings are logged and ignored so stale API data cannot create a false rebound alert.
+
 Bank withdrawal setup:
 - Set `FACTION_GTS_ROLE=Saints` and `FACTION_GTH_ROLE=Spartan` if the Discord role names differ from those defaults. Set `FACTION_GTH_NAME=Glory to Heroes` and configure the GTH ID/key pool.
 - Set `TORN_DISCORD_BANKER_ROLE` to the exact Discord role name that should be pinged on withdrawal requests (default: `Bankers`).
 - Each requester must run `/add user_id:<Torn player ID>` once. `/ti_withdraw amount:<amount>` will fail if the member has no faction role or has both faction roles.
+- Reprocessing the same Discord interaction reuses its existing withdrawal request; intentionally submitting a new command still creates a new request, even for the same amount. Bank alert delivery is serialized for watchers sharing the database directory, and successfully posted requests are not posted again.
 - The first **Fulfill** click records the banker and claims the request. That same button then becomes the prefilled faction-vault link; click **Fulfill** again to open Torn. There is no separate Open Vault button. Discord cannot open a URL and report the clicking user in a single button action.
 - A request has a 1-hour **pending-time** countdown, which pauses while a banker is processing it. If no payment is found within the 5-minute verification window, the same request returns to pending with its remaining countdown. The requester is notified that **no new request is needed**. Only a genuinely expired or cancelled request needs replacing.
 - Timed-out banker claims are retained across retries and restarts. Request embeds show the five most recent timed-out bankers, including after fulfillment; older claims remain in the database. Claims overwritten before this update cannot be recovered, but the current legacy claim is retained if it times out.
@@ -348,7 +354,9 @@ Examples:
 
 Changing `trigger` or `obstacles` resets that area's tracking, so the next matching state fires a fresh alert.
 
-Select `test` to send the alert text immediately, `status` with area `All areas` to review every configuration, or `stop` to disable a single area. Changing `trigger` or `obstacles` resets that area's tracking so the next matching state fires a fresh alert.
+Shoplifting security state survives watcher restarts (SQLite for the bot, the existing JSON state file for the CLI), so restarting does not repost an unchanged opening. Missing or invalid security data is logged, not treated as security coming back up. An alert re-arms only after valid data shows the watched security restored. Failed sends do not consume the alert, and overlapping bot pollers sharing the database directory serialize delivery.
+
+Select `test` to send the alert text immediately, `status` with area `All areas` to review every configuration, or `stop` to disable a single area.
 
 ```bash
 # Disable a watcher running in another terminal.
@@ -374,6 +382,7 @@ their commands; the bot needs View Channel, Send Messages and Embed Links.
 /ti_retal faction:GTS action:configure mode:war
 /ti_retal faction:GTS action:configure role:@Retals
 /ti_retal faction:GTS action:configure clear_role:true
+/ti_retal faction:GTS action:configure include_abroad:false
 /ti_retal faction:GTS action:status
 /ti_retal faction:GTS action:off
 ```
@@ -382,6 +391,10 @@ their commands; the bot needs View Channel, Send Messages and Embed Links.
   faction's rotating API pool. It walks additional pages when necessary.
 - `all` watches identifiable incoming attacks on faction members; `war` only
   creates alerts for incoming attacks flagged as ranked-war attacks.
+- `include_abroad` defaults to `true`. Set it to `false` to skip new incoming
+  retal alerts with **`modifiers.overseas = 1`**. This setting is per faction,
+  survives restarts, and appears in `status`. Existing retal alerts are still
+  reconciled, including fulfillment by an outgoing abroad hit.
 - Skips stealthed attacks, unnamed/unknown attackers, and attacks from the
   watched faction itself. Enabling starts watching new attacks, not old history.
 - Posts the enemy's profile link, faction, defender, attack result and a deadline

@@ -47,7 +47,8 @@ class ShopliftingWatcher:
         if not effective_webhook_url:
             raise ValueError("shoplifting start requires --webhook-url or TORN_SHOPLIFTING_WEBHOOK_URL")
 
-        self._write_state({"enabled": True, "poll_seconds": effective_poll_seconds})
+        state.update(enabled=True, poll_seconds=effective_poll_seconds)
+        self._write_state(state)
         self.logger.info("Shoplifting watcher started. Use 'shoplifting stop' to disable it.")
         self._run(effective_api_key, effective_webhook_url, effective_mention, effective_poll_seconds)
 
@@ -63,15 +64,19 @@ class ShopliftingWatcher:
         return "Shoplifting watcher is enabled." if enabled else "Shoplifting watcher is disabled."
 
     def _run(self, api_key, webhook_url, mention, poll_seconds):
-        area_states = {area: None for area in self.AREAS}
+        area_states = self._read_state().get("areas", {})
         try:
             while self._read_state().get("enabled"):
                 try:
                     payload = self._fetch_shoplifting(api_key)
                     for area in self.AREAS:
-                        should_alert, area_states[area], titles = self.evaluate_area(payload, area, area_states[area])
+                        should_alert, next_state, titles = self.evaluate_area(payload, area, area_states.get(area))
                         if should_alert:
                             self._send_alert(webhook_url, mention, area, titles)
+                        area_states[area] = sorted(next_state) if isinstance(next_state, set) else next_state
+                        state = self._read_state()
+                        state["areas"] = area_states
+                        self._write_state(state)
                 except Exception as error:
                     self.logger.error(f"Shoplifting watcher poll failed: {error}")
                 time.sleep(poll_seconds)
@@ -227,6 +232,17 @@ class ShopliftingWatcher:
         """Return (should_alert, next_state, titles) for one watched area."""
         effective = cls.area_trigger(area, trigger)
         kind = effective if effective in cls.SECURITY_KINDS else None
+        expected = cls.parse_watch_list(watch) or cls.area_obstacles(area)
+        expected = {
+            title.lower() for title in expected if not kind or cls.obstacle_kind(title) == kind
+        }
+        valid_titles = {
+            str(obstacle.get("title") or "").lower()
+            for obstacle in cls._area_obstacles(payload, area)
+            if isinstance(obstacle.get("disabled"), bool)
+        }
+        if not expected or not expected.issubset(valid_titles):
+            raise ValueError(f"Torn returned incomplete or invalid shoplifting security for {area}.")
         obstacles = cls.watched_obstacles(payload, area, watch, kind)
         disabled = [title for title, is_disabled in obstacles if is_disabled]
 

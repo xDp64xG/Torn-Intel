@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from concurrent.futures import ThreadPoolExecutor
 from urllib.error import HTTPError
 from urllib.parse import urlencode
@@ -265,7 +266,36 @@ class OverdoseTracker:
         self.gateway = gateway
         self.store = store
         self.settings = settings
-        self.logger = logger
+        self.logger = logger or logging.getLogger(__name__)
+
+    def _observe_count(self, faction, user_id, user_name, current_count, source):
+        baseline = self.store.get_od_baseline(faction.faction_id, user_id)
+        previous = int(baseline["last_known_od_count"]) if baseline else None
+        same_source = baseline is not None and baseline.get("source") == source
+        if baseline and not same_source:
+            self.logger.info(
+                f"[{faction.tag}] OD baseline for {user_id} re-seeded: "
+                f"{baseline.get('source') or 'unknown source'} -> {source}; no overdose alert."
+            )
+        if same_source and previous is not None and current_count < previous:
+            self.logger.warning(
+                f"[{faction.tag}] Ignoring decreased OD count for {user_id} "
+                f"from {source}: {previous} -> {current_count}."
+            )
+            return None
+        self.store.set_od_baseline(
+            faction.faction_id, faction.tag, user_id, user_name, current_count, source=source,
+        )
+        if same_source and previous is not None and current_count > previous:
+            return {
+                "torn_user_id": user_id,
+                "user_name": user_name,
+                "previous_count": previous,
+                "od_count": current_count,
+                "delta": current_count - previous,
+                "source": source,
+            }
+        return None
 
     def _read_personal_stat(self, member):
         try:
@@ -299,22 +329,13 @@ class OverdoseTracker:
                 if current_count is None:
                     continue
                 processed.add(user_id)
-                baseline = self.store.get_od_baseline(faction.faction_id, user_id)
                 member = members_by_id.get(user_id, {})
                 user_name = str(member.get("user_name") or f"User {user_id}")
-                previous = int(baseline["last_known_od_count"]) if baseline else None
-                if previous is not None and current_count > previous:
-                    alerts.append({
-                        "torn_user_id": user_id,
-                        "user_name": user_name,
-                        "previous_count": previous,
-                        "od_count": current_count,
-                        "delta": current_count - previous,
-                        "source": "personal key",
-                    })
-                self.store.set_od_baseline(
-                    faction.faction_id, faction.tag, user_id, user_name, current_count
+                alert = self._observe_count(
+                    faction, user_id, user_name, current_count, "personal key",
                 )
+                if alert:
+                    alerts.append(alert)
 
         try:
             response = self.gateway.faction_contributors(
@@ -334,23 +355,9 @@ class OverdoseTracker:
                 continue
             current_count = contributor["od_count"]
             user_name = contributor["user_name"]
-            baseline = self.store.get_od_baseline(faction.faction_id, user_id)
-            if baseline is None:
-                self.store.set_od_baseline(
-                    faction.faction_id, faction.tag, user_id, user_name, current_count
-                )
-                continue
-            previous = int(baseline["last_known_od_count"])
-            if current_count > previous:
-                alerts.append({
-                    "torn_user_id": user_id,
-                    "user_name": user_name,
-                    "previous_count": previous,
-                    "od_count": current_count,
-                    "delta": current_count - previous,
-                    "source": "faction fallback",
-                })
-            self.store.set_od_baseline(
-                faction.faction_id, faction.tag, user_id, user_name, current_count
+            alert = self._observe_count(
+                faction, user_id, user_name, current_count, "faction fallback",
             )
+            if alert:
+                alerts.append(alert)
         return alerts

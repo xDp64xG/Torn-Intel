@@ -57,6 +57,7 @@ def normalize_attacks(payload):
             "ranked_war": bool(item.get("is_ranked_war", item.get("ranked_war", False))),
             "result": str(item.get("result") or ""),
             "retaliation": (item.get("modifiers") or {}).get("retaliation"),
+            "overseas": (item.get("modifiers") or {}).get("overseas") in (1, "1"),
             "code": str(item.get("code") or ""),
         })
     return sorted(attacks, key=lambda attack: (attack["ended"], attack["id"]))
@@ -94,7 +95,7 @@ class RetalTracker:
             until = oldest
         return sorted(attacks.values(), key=lambda attack: (attack["ended"], attack["id"]))
 
-    def check(self, faction, mode, since, now, activated_at):
+    def check(self, faction, mode, since, now, activated_at, *, include_abroad=True):
         pending_since = self.repository.pending_since(faction.tag)
         fetch_since = min(since, now - 300)
         if pending_since is not None:
@@ -107,6 +108,7 @@ class RetalTracker:
                 and attack["attacker_id"] > 0
                 and attack["attacker_name"].strip()
                 and not attack["stealthed"]
+                and (include_abroad or not attack["overseas"])
                 and attack["ended"] >= activated_at
                 and (mode == "all" or attack["ranked_war"])
             ):

@@ -57,3 +57,24 @@ logs/
 # Local workspace-only folders
 /for context/
 /backup db/
+data/manual_price_overrides.csv
+Reference/click_automator.py
+Reference/click_automator_config.json
+Reference/README.MD
+Reference/requirements.txt
+/tests
+/tests
+
+# Single-instance locks for the Discord bot / revive listener
+data/*.lock
+data/*.pid
+
+# Keep alert regression coverage without exposing other local test files.
+!/tests/
+/tests/*
+!/tests/unit/
+/tests/unit/*
+!/tests/unit/test_bank_requests.py
+!/tests/unit/test_bank_request_lifecycle.py
+!/tests/unit/test_faction_alerts.py
+!/tests/unit/test_faction_watchers.py

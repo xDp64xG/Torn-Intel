@@ -169,6 +169,7 @@ class DiscordFactionWatchers:
         await asyncio.to_thread(
             self.retal_tracker.check, faction, self.get("retal", tag, "mode", "all"),
             since, now, activated_at,
+            include_abroad=self.get("retal", tag, "include_abroad", "1") == "1",
         )
         if (
             self.get("retal", tag, "enabled") == "0"
@@ -293,6 +294,7 @@ class DiscordFactionWatchers:
             mode="All incoming attacks or only ranked-war attacks",
             role="Role to mention when a new retal is available",
             clear_role="Remove the configured retal role mention",
+            include_abroad="Include incoming abroad hits (modifiers.overseas = 1; default true)",
         )
         async def ti_retal(
             interaction: discord.Interaction,
@@ -302,10 +304,11 @@ class DiscordFactionWatchers:
             mode: str | None = None,
             role: discord.Role | None = None,
             clear_role: bool = False,
+            include_abroad: bool | None = None,
         ):
             await self.configure(
                 interaction, "retal", faction, action, channel,
-                mode=mode, role=role, clear_role=clear_role,
+                mode=mode, role=role, clear_role=clear_role, include_abroad=include_abroad,
             )
 
         @self.bot.tree.command(name="ti_chain_saver", description="Configure per-faction chain-saving warnings")
@@ -342,7 +345,7 @@ class DiscordFactionWatchers:
 
     async def configure(
         self, interaction, kind, tag, action, channel, *,
-        mode=None, role=None, clear_role=False, **thresholds,
+        mode=None, role=None, clear_role=False, include_abroad=None, **thresholds,
     ):
         faction = self.settings.get_faction(tag)
         if faction is None or not faction.faction_id:
@@ -362,6 +365,8 @@ class DiscordFactionWatchers:
             role_id = self.get(kind, tag, "role_id")
             if kind == "retal":
                 text += f"\nMode: {self.get(kind, tag, 'mode', 'all')}\nPoll: 30s; window: 5 minutes"
+                abroad = self.get(kind, tag, "include_abroad", "1") == "1"
+                text += f"\nAbroad retals: {'included' if abroad else 'disabled'}"
             else:
                 config = self.chain_config(tag)
                 text += (
@@ -436,6 +441,8 @@ class DiscordFactionWatchers:
         self.set(kind, tag, "channel_id", target.id)
         if mode is not None:
             self.set(kind, tag, "mode", mode)
+        if kind == "retal" and include_abroad is not None:
+            self.set(kind, tag, "include_abroad", "1" if include_abroad else "0")
         if role is not None or clear_role:
             self.set(kind, tag, "role_id", role.id if role else "")
         if action == "on":

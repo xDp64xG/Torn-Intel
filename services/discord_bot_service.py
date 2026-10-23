@@ -47,6 +47,7 @@ from repositories.bank_request_repository import (
 )
 from services.bank_balance import BankBalanceError, find_vault_payment, resolve_withdrawal
 from services.faction_alerts import ArmouryStockTracker, OverdoseTracker, validate_user_api_key
+from services.instance_lock import InstanceAlreadyRunning, single_instance
 from services.revive_chance import ReviveChanceTracker
 from services.revive_operations import ReviveOperations
 from services.shoplifting_watcher import ShopliftingWatcher
@@ -380,11 +381,15 @@ class ReviveDiscordStore:
                     torn_user_id INTEGER NOT NULL,
                     user_name TEXT NOT NULL,
                     last_known_od_count INTEGER NOT NULL,
+                    source TEXT,
                     updated_at INTEGER NOT NULL,
                     PRIMARY KEY (faction_id, torn_user_id)
                 )
                 """
             )
+            od_columns = {row["name"] for row in conn.execute("PRAGMA table_info(od_tracker_users)")}
+            if "source" not in od_columns:
+                conn.execute("ALTER TABLE od_tracker_users ADD COLUMN source TEXT")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS armoury_stock_alert_thresholds (
@@ -576,12 +581,13 @@ class ReviveDiscordStore:
             conn.execute(
                 """
                 INSERT INTO od_tracker_users (
-                    faction_id, faction_tag, torn_user_id, user_name, last_known_od_count, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?)
+                    faction_id, faction_tag, torn_user_id, user_name, last_known_od_count, updated_at, source
+                ) VALUES (?, ?, ?, ?, ?, ?, 'personal key')
                 ON CONFLICT(faction_id, torn_user_id) DO UPDATE SET
                     faction_tag = excluded.faction_tag,
                     user_name = excluded.user_name,
                     last_known_od_count = excluded.last_known_od_count,
+                    source = excluded.source,
                     updated_at = excluded.updated_at
                 """,
                 (
@@ -682,7 +688,7 @@ class ReviveDiscordStore:
         try:
             row = conn.execute(
                 """
-                SELECT user_name, last_known_od_count FROM od_tracker_users
+                SELECT user_name, last_known_od_count, source FROM od_tracker_users
                 WHERE faction_id = ? AND torn_user_id = ? LIMIT 1
                 """,
                 (int(faction_id), int(torn_user_id)),
@@ -698,23 +704,25 @@ class ReviveDiscordStore:
         torn_user_id: int,
         user_name: str,
         od_count: int,
+        source: str | None = None,
     ):
         conn = self._connect()
         try:
             conn.execute(
                 """
                 INSERT INTO od_tracker_users (
-                    faction_id, faction_tag, torn_user_id, user_name, last_known_od_count, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?)
+                    faction_id, faction_tag, torn_user_id, user_name, last_known_od_count, updated_at, source
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(faction_id, torn_user_id) DO UPDATE SET
                     faction_tag = excluded.faction_tag,
                     user_name = excluded.user_name,
                     last_known_od_count = excluded.last_known_od_count,
+                    source = excluded.source,
                     updated_at = excluded.updated_at
                 """,
                 (
                     int(faction_id), str(faction_tag).upper(), int(torn_user_id),
-                    str(user_name or f"User {torn_user_id}"), int(od_count), int(time.time()),
+                    str(user_name or f"User {torn_user_id}"), int(od_count), int(time.time()), source,
                 ),
             )
             conn.commit()
@@ -888,6 +896,7 @@ class ReviveDiscordStore:
         faction_tag: str,
         requested_text: str | None = None,
         balance: int | None = None,
+        interaction_id: int | None = None,
     ):
         amount = int(amount)
         if amount <= 0 or amount > MAX_BANK_AMOUNT:
@@ -897,7 +906,10 @@ class ReviveDiscordStore:
             raise ValueError("requester_name_required")
 
         now = int(time.time())
-        request_id = f"bankreq:{int(time.time() * 1000)}:{int(requester_id)}"
+        request_id = (
+            f"bankreq:discord:{int(interaction_id)}" if interaction_id is not None
+            else f"bankreq:{uuid.uuid4().hex}:{int(requester_id)}"
+        )
         conn = self._connect()
         try:
             self._ensure_bank_table(conn)
@@ -907,6 +919,7 @@ class ReviveDiscordStore:
                     request_id, requester_id, requester_name, amount, faction_tag,
                     source, notes, status, raw_payload, created_at, requested_text, balance
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)
+                ON CONFLICT(request_id) DO NOTHING
                 """,
                 (
                     request_id,
@@ -923,14 +936,9 @@ class ReviveDiscordStore:
                 ),
             )
             conn.commit()
-            return {
-                "request_id": request_id,
-                "requester_id": int(requester_id),
-                "requester_name": requester_name[:64],
-                "amount": amount,
-                "faction_tag": str(faction_tag).upper()[:32],
-                "created_at": now,
-            }
+            return dict(conn.execute(
+                "SELECT * FROM bank_requests WHERE request_id = ?", (request_id,),
+            ).fetchone())
         finally:
             conn.close()
 
@@ -3951,23 +3959,9 @@ def serve_discord_bot(
                 await handle_revive_button(interaction, action, custom_id[len(prefix):])
                 return
 
-    async def bank_request_alert_watcher():
-        poll_seconds = 2
-        next_expiry_check = 0.0
-        next_verify_check = 0.0
-        warned_missing_channel = set()
-
-        while not bot.is_closed():
-            bank_request_wakeup.clear()
-            try:
-                if time.time() >= next_expiry_check:
-                    next_expiry_check = time.time() + 30
-                    await expire_stale_bank_requests()
-
-                if time.time() >= next_verify_check:
-                    next_verify_check = time.time() + 15
-                    await verify_in_process_bank_requests()
-
+    async def post_bank_request_alerts(warned_missing_channel):
+        try:
+            with single_instance("bank_request_alerts", lock_dir=revive_store.database_path.parent):
                 rows = revive_store.list_unposted_bank_requests(limit=50)
                 for row in rows:
                     faction_tag = str(row.get("faction_tag") or settings.default_faction.tag).upper()
@@ -4008,6 +4002,28 @@ def serve_discord_bot(
                     except Exception as exc:
                         if logger:
                             logger.warning(f"Failed to post bank request {row.get('request_id')}: {type(exc).__name__}: {exc}")
+        except InstanceAlreadyRunning:
+            if logger:
+                logger.info("Bank alerts are already being delivered by another watcher.")
+
+    async def bank_request_alert_watcher():
+        poll_seconds = 2
+        next_expiry_check = 0.0
+        next_verify_check = 0.0
+        warned_missing_channel = set()
+
+        while not bot.is_closed():
+            bank_request_wakeup.clear()
+            try:
+                if time.time() >= next_expiry_check:
+                    next_expiry_check = time.time() + 30
+                    await expire_stale_bank_requests()
+
+                if time.time() >= next_verify_check:
+                    next_verify_check = time.time() + 15
+                    await verify_in_process_bank_requests()
+
+                await post_bank_request_alerts(warned_missing_channel)
             except Exception as exc:
                 if logger:
                     logger.warning(f"Bank request watcher error: {type(exc).__name__}: {exc}")
@@ -4174,20 +4190,12 @@ def serve_discord_bot(
 
             await asyncio.sleep(poll_seconds)
 
-    async def shoplifting_alert_watcher():
-        area_states = {area: None for area in ShopliftingWatcher.AREAS}
-        area_configs = {area: None for area in ShopliftingWatcher.AREAS}
-
-        while not bot.is_closed():
-            try:
+    async def poll_shoplifting_alerts():
+        try:
+            with single_instance("shoplifting_alerts", lock_dir=revive_store.database_path.parent):
                 active_areas = [area for area in ShopliftingWatcher.AREAS if shoplifting_is_enabled(area)]
-                for area in ShopliftingWatcher.AREAS:
-                    if area not in active_areas:
-                        area_states[area] = None
-
                 if not active_areas:
-                    await asyncio.sleep(5)
-                    continue
+                    return
 
                 payload = await asyncio.to_thread(fetch_shoplifting)
                 for area in active_areas:
@@ -4200,29 +4208,39 @@ def serve_discord_bot(
 
                     trigger = shoplifting_trigger(area)
                     watch = shoplifting_watch_list(area)
-                    if area_configs[area] != (trigger, watch):
-                        area_configs[area] = (trigger, watch)
-                        area_states[area] = None
+                    config = [trigger, list(watch)]
+                    state_key = shoplifting_setting_key(area, "state")
+                    saved = json.loads(revive_store.get_setting(state_key) or "{}")
+                    previous = saved.get("state") if saved.get("config") == config else None
+                    should_alert, next_state, titles = ShopliftingWatcher.evaluate_area(
+                        payload, area, previous, trigger=trigger, watch=watch
+                    )
+                    if should_alert:
+                        channel = bot.get_channel(channel_id) or await bot.fetch_channel(channel_id)
+                        message = ShopliftingWatcher.format_alert(
+                            revive_store.get_setting(shoplifting_setting_key(area, "alert_message")),
+                            area=area,
+                            titles=titles,
+                            trigger=trigger,
+                        )
+                        await channel.send(
+                            message,
+                            allowed_mentions=discord.AllowedMentions(users=True, roles=True, everyone=False),
+                        )
+                        if logger:
+                            logger.info(f"Posted {area} shoplifting alert to channel {channel_id}")
+                    revive_store.set_setting(state_key, json.dumps({
+                        "config": config,
+                        "state": sorted(next_state) if isinstance(next_state, set) else next_state,
+                    }))
+        except InstanceAlreadyRunning:
+            if logger:
+                logger.info("Shoplifting alerts are already being delivered by another watcher.")
 
-                    should_alert, area_states[area], titles = ShopliftingWatcher.evaluate_area(
-                        payload, area, area_states[area], trigger=trigger, watch=watch
-                    )
-                    if not should_alert:
-                        continue
-
-                    channel = bot.get_channel(channel_id) or await bot.fetch_channel(channel_id)
-                    message = ShopliftingWatcher.format_alert(
-                        revive_store.get_setting(shoplifting_setting_key(area, "alert_message")),
-                        area=area,
-                        titles=titles,
-                        trigger=trigger,
-                    )
-                    await channel.send(
-                        message,
-                        allowed_mentions=discord.AllowedMentions(users=True, roles=True, everyone=False),
-                    )
-                    if logger:
-                        logger.info(f"Posted {area} shoplifting alert to channel {channel_id}")
+    async def shoplifting_alert_watcher():
+        while not bot.is_closed():
+            try:
+                await poll_shoplifting_alerts()
             except Exception as exc:
                 if logger:
                     logger.warning(f"Shoplifting watcher error: {type(exc).__name__}: {exc}")
@@ -4783,6 +4801,7 @@ def serve_discord_bot(
                 faction_tag=resolved["faction"].tag,
                 requested_text=resolved["requested_text"],
                 balance=resolved["balance"],
+                interaction_id=interaction.id,
             )
         except (TypeError, ValueError) as exc:
             await send_embed_chunks(
