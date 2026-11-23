@@ -197,7 +197,7 @@ class TornGateway:
         first_response = None
         offset = 0
 
-        while True:
+        for _ in range(1000):
             response = self._get_v2(
                 "faction",
                 "inventory",
@@ -215,13 +215,26 @@ class TornGateway:
                 return response
             inventory.extend(page)
             metadata = response.get("_metadata") or {}
-            try:
-                total = int(metadata.get("total") or len(inventory))
-            except (TypeError, ValueError):
-                total = len(inventory)
-            if len(inventory) >= total or len(page) < 100:
+            if not isinstance(metadata, dict):
+                raise ValueError("Faction inventory returned invalid pagination metadata.")
+            links = metadata.get("links")
+            if isinstance(links, dict) and "next" in links:
+                has_more = bool(links["next"])
+            elif metadata.get("total") is not None:
+                try:
+                    total = int(metadata["total"])
+                except (TypeError, ValueError):
+                    raise ValueError("Faction inventory returned an invalid pagination total.") from None
+                has_more = len(inventory) < total
+            else:
+                has_more = len(page) >= 100
+            if not has_more:
                 break
+            if not page:
+                raise ValueError("Faction inventory pagination returned an empty page before completion.")
             offset += len(page)
+        else:
+            raise ValueError("Faction inventory pagination exceeded the page limit.")
 
         first_response["inventory"] = inventory
         return first_response

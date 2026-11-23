@@ -184,18 +184,30 @@ def normalize_faction_inventory(response: dict) -> dict[int, dict]:
     normalized = {}
     for item in inventory:
         if not isinstance(item, dict):
-            continue
+            raise ValueError("Faction inventory contained an invalid item.")
         try:
-            item_id = int(item.get("id") or 0)
-            amount = int(item.get("amount") or 0)
-        except (TypeError, ValueError):
-            continue
-        if item_id > 0 and amount >= 0:
-            normalized[item_id] = {
-                "item_name": str(item.get("name") or f"Item {item_id}"),
-                "amount": amount,
-            }
+            item_id = int(item["id"])
+            amount = int(item["amount"])
+        except (KeyError, TypeError, ValueError):
+            raise ValueError("Faction inventory contained an invalid item ID or amount.") from None
+        if item_id <= 0 or amount < 0:
+            raise ValueError("Faction inventory contained an invalid item ID or amount.")
+        if "loaned" not in item or (item["loaned"] is not None and not isinstance(item["loaned"], dict)):
+            raise ValueError(f"Faction inventory item {item_id} has invalid loan information.")
+        current = normalized.setdefault(item_id, {
+            "item_name": str(item.get("name") or f"Item {item_id}"),
+            "amount": 0,
+            "loaned": 0,
+        })
+        current["loaned" if item["loaned"] is not None else "amount"] += amount
     return normalized
+
+
+def format_armoury_stock_alert(item: dict) -> str:
+    return (
+        f"{item['item_name']} [{item['item_id']}]: {item['amount']} in stock, "
+        f"{item['loaned']} on loan (threshold {item['threshold']})"
+    )
 
 
 def normalize_faction_contributors(response: dict) -> list[dict]:
@@ -253,6 +265,7 @@ class ArmouryStockTracker:
                         "item_id": int(item["item_id"]),
                         "item_name": (current or {}).get("item_name") or item["item_name"],
                         "amount": amount,
+                        "loaned": current["loaned"] if current else 0,
                         "threshold": int(item["threshold"]),
                         "category": category,
                     })

@@ -10,7 +10,10 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from gateways.torn_gateway import TornGateway
-from services.faction_alerts import ArmouryStockTracker, OverdoseTracker, validate_user_api_key
+from services.faction_alerts import (
+    ArmouryStockTracker, OverdoseTracker, format_armoury_stock_alert,
+    normalize_faction_inventory, validate_user_api_key,
+)
 
 
 class _StockStore:
@@ -30,10 +33,10 @@ class _InventoryGateway:
         self.calls.append((category, pool))
         items = {
             "medical": [
-                {"id": 101, "name": "First Aid Kit", "amount": 1},
-                {"id": 102, "name": "Morphine", "amount": 0},
+                {"id": 101, "name": "First Aid Kit", "amount": 1, "loaned": None},
+                {"id": 102, "name": "Morphine", "amount": 0, "loaned": None},
             ],
-            "drugs": [{"id": 201, "name": "Xanax", "amount": 5}],
+            "drugs": [{"id": 201, "name": "Xanax", "amount": 5, "loaned": None}],
         }
         return {"inventory": items[category]}
 
@@ -46,6 +49,115 @@ def test_armoury_stock_check_batches_items_by_category():
 
     assert gateway.calls == [("medical", "GTS"), ("drugs", "GTS")]
     assert [(alert["item_id"], alert["amount"]) for alert in alerts] == [(101, 1), (102, 0)]
+
+
+def test_armoury_stock_aggregates_inventory_and_separate_loans_across_pages(monkeypatch):
+    gateway = object.__new__(TornGateway)
+    calls = []
+
+    def fake_get_v2(_scope, _selection, **params):
+        calls.append(params["offset"])
+        if params["offset"] == 0:
+            return {"inventory": [
+                {"id": 742, "name": "Molotov Cocktail", "amount": 3, "loaned": None},
+                *[
+                    {"id": n, "name": f"Item {n}", "amount": 1, "loaned": None}
+                    for n in range(1, 100)
+                ],
+            ]}
+        return {"inventory": [
+            {"id": 742, "name": "Molotov Cocktail", "amount": 1, "loaned": {"id": 42, "name": "Member"}},
+        ]}
+
+    monkeypatch.setattr(gateway, "_get_v2", fake_get_v2)
+    store = Mock()
+    store.list_armoury_thresholds.return_value = [{
+        "item_id": 742, "item_name": "Molotov Cocktail", "item_category": "temporary", "threshold": 10,
+    }]
+    alerts = ArmouryStockTracker(gateway, store).check_faction(SimpleNamespace(faction_id=99, tag="GTS"))
+
+    assert calls == [0, 100]
+    assert [(alert["amount"], alert["loaned"]) for alert in alerts] == [(3, 1)]
+    assert format_armoury_stock_alert(alerts[0]) == (
+        "Molotov Cocktail [742]: 3 in stock, 1 on loan (threshold 10)"
+    )
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_armoury_inventory_combines_repeated_rows_regardless_of_order(reverse):
+    rows = [
+        {"id": 742, "name": "Molotov Cocktail", "amount": 1, "loaned": {"id": 42}},
+        {"id": 742, "name": "Molotov Cocktail", "amount": 2, "loaned": None},
+        {"id": 742, "name": "Molotov Cocktail", "amount": 1, "loaned": None},
+        {"id": 742, "name": "Molotov Cocktail", "amount": 2, "loaned": {"id": 43}},
+    ]
+    if reverse:
+        rows.reverse()
+    result = normalize_faction_inventory({"inventory": rows})
+    assert result[742] == {"item_name": "Molotov Cocktail", "amount": 3, "loaned": 3}
+
+
+def test_armoury_alert_threshold_uses_on_hand_not_loans():
+    store = Mock()
+    store.list_armoury_thresholds.return_value = [{
+        "item_id": 742, "item_name": "Molotov Cocktail", "item_category": "temporary", "threshold": 2,
+    }]
+    gateway = Mock()
+    gateway.faction_inventory.return_value = {"inventory": [
+        {"id": 742, "name": "Molotov Cocktail", "amount": 1, "loaned": None},
+        {"id": 742, "name": "Molotov Cocktail", "amount": 8, "loaned": {"id": 42}},
+    ]}
+    alerts = ArmouryStockTracker(gateway, store).check_faction(SimpleNamespace(faction_id=99, tag="GTS"))
+    assert [(alert["amount"], alert["loaned"]) for alert in alerts] == [(1, 8)]
+
+
+def test_armoury_alert_distinguishes_loan_only_from_missing_item():
+    store = Mock()
+    store.list_armoury_thresholds.return_value = [
+        {"item_id": 742, "item_name": "Molotov Cocktail", "item_category": "temporary", "threshold": 0},
+        {"item_id": 743, "item_name": "Missing item", "item_category": "temporary", "threshold": 0},
+    ]
+    gateway = Mock()
+    gateway.faction_inventory.return_value = {"inventory": [
+        {"id": 742, "name": "Molotov Cocktail", "amount": 2, "loaned": {"id": 42}},
+    ]}
+    alerts = ArmouryStockTracker(gateway, store).check_faction(SimpleNamespace(faction_id=99, tag="GTS"))
+    assert [(alert["item_id"], alert["amount"], alert["loaned"]) for alert in alerts] == [
+        (742, 0, 2), (743, 0, 0),
+    ]
+
+
+@pytest.mark.parametrize("loaned", ["missing", "invalid"])
+def test_armoury_inventory_rejects_missing_or_invalid_loan_information(loaned):
+    item = {"id": 742, "name": "Molotov Cocktail", "amount": 3}
+    if loaned == "invalid":
+        item["loaned"] = 1
+    with pytest.raises(ValueError, match="invalid loan information"):
+        normalize_faction_inventory({"inventory": [item]})
+
+
+def test_gateway_inventory_rejects_incomplete_pagination(monkeypatch):
+    gateway = object.__new__(TornGateway)
+    monkeypatch.setattr(gateway, "_get_v2", lambda *_args, **_kwargs: {
+        "inventory": [], "_metadata": {"total": 1},
+    })
+    with pytest.raises(ValueError, match="empty page"):
+        gateway.faction_inventory("temporary", pool="GTS")
+
+
+def test_gateway_inventory_follows_next_link_with_partial_page(monkeypatch):
+    gateway = object.__new__(TornGateway)
+    calls = []
+
+    def fake_get_v2(_scope, _selection, **params):
+        calls.append(params["offset"])
+        if params["offset"] == 0:
+            return {"inventory": [{"id": 1}], "_metadata": {"links": {"next": "next-page"}}}
+        return {"inventory": [{"id": 2}], "_metadata": {"links": {"next": None}}}
+
+    monkeypatch.setattr(gateway, "_get_v2", fake_get_v2)
+    assert len(gateway.faction_inventory("temporary", pool="GTS")["inventory"]) == 2
+    assert calls == [0, 1]
 
 
 def test_utility_category_maps_to_torn_inventory_category():

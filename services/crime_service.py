@@ -9,6 +9,9 @@ from modules.crimes.parser import CrimeParser
 
 class CrimeService:
 
+    CRIME_PAGE_SIZE = 100
+    MAX_AVAILABLE_PAGES = 10
+
     def __init__(self, gateway, logger):
         self.gateway = gateway
         self.logger = logger
@@ -95,14 +98,67 @@ class CrimeService:
 
     def _fetch_crime_response(self, pool="default"):
 
-        response = self.gateway.faction_basic_crimes_members_v2(category="available,completed", pool=pool)
+        limit = self.CRIME_PAGE_SIZE
+        response = self.gateway.faction_basic_crimes_members_v2(category="available,completed", limit=limit, pool=pool)
+        has_members = True
+        crimes = self._crime_batch(response)
 
         # Fallback if combined endpoint is unavailable.
-        if not isinstance(response, dict) or response.get("error"):
-            response = self.gateway.faction_crimes_v2(category="available,completed", pool=pool)
-            return response, False
+        if crimes is None:
+            response = self.gateway.faction_crimes_v2(category="available,completed", limit=limit, pool=pool)
+            has_members = False
+            crimes = self._crime_batch(response)
+            if crimes is None:
+                if isinstance(response, dict) and response.get("error"):
+                    return response, False
+                return {"error": "Invalid crimes payload from Torn API"}, False
 
-        return response, True
+        if not self._has_more_crimes(response, crimes):
+            return response, has_members
+
+        # Keep recent completed statuses for delay resolution, but page through
+        # available crimes separately so completed history cannot hide active OCs.
+        available = {}
+        for page in range(self.MAX_AVAILABLE_PAGES):
+            offset = page * limit
+            payload = self.gateway.faction_crimes_v2(
+                category="available", offset=offset, limit=limit, pool=pool,
+            )
+            batch = self._crime_batch(payload)
+            if batch is None:
+                error = payload.get("error") if isinstance(payload, dict) else None
+                return {"error": f"Available crimes at offset {offset}: {error or 'invalid Torn API payload'}"}, False
+            page_crimes = {int(crime["id"]): crime for crime in batch}
+            has_more = self._has_more_crimes(payload, batch)
+            if has_more and page_crimes.keys() <= available.keys():
+                return {"error": f"Available crimes pagination did not advance at offset {offset}"}, False
+            available.update(page_crimes)
+            if not has_more:
+                merged = {int(crime["id"]): crime for crime in crimes}
+                merged.update(available)
+                return {**response, "crimes": list(merged.values())}, has_members
+
+        return {"error": "Available crimes pagination exceeded the snapshot page limit"}, False
+
+    @staticmethod
+    def _crime_batch(payload):
+        if not isinstance(payload, dict) or payload.get("error"):
+            return None
+        crimes = payload.get("crimes")
+        if isinstance(crimes, dict):
+            crimes = list(crimes.values())
+        if not isinstance(crimes, list):
+            return None
+        if any(not isinstance(crime, dict) or not str(crime.get("id") or "").isdecimal() for crime in crimes):
+            return None
+        return crimes
+
+    def _has_more_crimes(self, payload, crimes):
+        metadata = payload.get("_metadata")
+        links = metadata.get("links") if isinstance(metadata, dict) else None
+        if isinstance(links, dict) and "next" in links:
+            return bool(links["next"])
+        return len(crimes) >= self.CRIME_PAGE_SIZE
 
     #######################################################
 

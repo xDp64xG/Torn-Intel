@@ -46,7 +46,7 @@ from repositories.bank_request_repository import (
     bank_request_expiry,
 )
 from services.bank_balance import BankBalanceError, find_vault_payment, resolve_withdrawal
-from services.faction_alerts import ArmouryStockTracker, OverdoseTracker, validate_user_api_key
+from services.faction_alerts import ArmouryStockTracker, OverdoseTracker, format_armoury_stock_alert, validate_user_api_key
 from services.instance_lock import InstanceAlreadyRunning, single_instance
 from services.revive_chance import ReviveChanceTracker
 from services.revive_operations import ReviveOperations
@@ -4114,10 +4114,7 @@ def serve_discord_bot(
                     channel = bot.get_channel(channel_id) or await bot.fetch_channel(channel_id)
                     alerts = await asyncio.to_thread(armoury_stock_tracker.check_faction, faction)
                     if alerts:
-                        lines = [
-                            f"{item['item_name']} [{item['item_id']}]: {item['amount']} in stock (threshold {item['threshold']})"
-                            for item in alerts
-                        ]
+                        lines = [format_armoury_stock_alert(item) for item in alerts]
                         await send_embed_chunks(
                             channel.send,
                             title=f"Armoury Stock Alert [{faction.tag}]",
@@ -5206,10 +5203,7 @@ def serve_discord_bot(
                     ephemeral=True,
                 )
                 return
-            lines = [
-                f"{item['item_name']} [{item['item_id']}]: {item['amount']} in stock (threshold {item['threshold']})"
-                for item in alerts
-            ]
+            lines = [format_armoury_stock_alert(item) for item in alerts]
             channel_id = resolve_armoury_stock_channel_id(selected.tag)
             if channel_id is not None:
                 try:

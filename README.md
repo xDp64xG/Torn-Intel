@@ -418,6 +418,20 @@ their commands; the bot needs View Channel, Send Messages and Embed Links.
   polling and message updates but keeps settings and existing records. When
   re-enabled, existing pending records are reconciled as well as new attacks.
 
+### Armoury stock alerts (`/ti_armoury_alert`)
+
+Set a per-faction alert channel and item thresholds, then use `action:check` to
+check immediately. Alerts show the quantity physically in the armoury and the
+quantity on loan separately. The threshold applies only to the in-stock
+quantity; loaned items are not added to or subtracted from it. Both counts come
+from Torn's faction inventory, which Torn caches for five minutes.
+
+```
+/ti_armoury_alert action:channel faction:GTS channel_ref:#armoury
+/ti_armoury_alert action:set faction:GTS item_id:742 category:temporary threshold:10
+/ti_armoury_alert action:check faction:GTS
+```
+
 ### OC alerts (`/ti_oc_alerts`)
 
 Per-faction organized-crime alerts with two independent features, each with its
@@ -439,7 +453,10 @@ own channel and settings. Both start **off** and poll every 15 minutes.
   with `/add` are mentioned; others are listed by name. Tracking is seeded from
   the last 7+ days of completed crimes, so members with no history are counted
   from that point (or from when they joined the faction).
-- OC delay alerts also cover members who are **in hospital**, not only traveling.
+- OC delay alerts use the crime name from Torn, so new crime names don't need
+  their own templates or CPR rules. Live sync checks additional pages of active
+  crimes when the first response is paginated. An alert is sent once a planning
+  crime is past its ready time and an assigned member is traveling or in hospital.
 
 ### Chain saving (`/ti_chain_saver`)
 
