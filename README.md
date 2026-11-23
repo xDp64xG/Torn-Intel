@@ -445,7 +445,8 @@ not modify the bot's Torn/Discord account links.
 /ti_weapon_remove faction:GTS entry_id:1
 ```
 
-Quality must be between 0 and 100; damage and accuracy must be non-negative.
+Quality, damage, and accuracy must be non-negative. Quality can exceed 100% and
+supports decimals (for example, `116.81`).
 Adding or removing entries requires Manage Channels, Manage Server, or
 Administrator permission. Server members can list entries. The record ID in
 the list identifies the exact entry to remove, even for duplicate weapons.

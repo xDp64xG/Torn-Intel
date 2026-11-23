@@ -105,8 +105,8 @@ class DiscordWeaponDonations:
                 raise ValueError("Donor Torn ID must be positive.")
             if not all(math.isfinite(value) for value in (quality, damage, accuracy)):
                 raise ValueError("Quality, damage, and accuracy must be finite numbers.")
-            if not 0 <= quality <= 100 or damage < 0 or accuracy < 0:
-                raise ValueError("Quality must be 0-100; damage and accuracy must be non-negative.")
+            if quality < 0 or damage < 0 or accuracy < 0:
+                raise ValueError("Quality, damage, and accuracy must be non-negative.")
         except ValueError as exc:
             await interaction.response.send_message(str(exc), ephemeral=True)
             return
