@@ -2306,6 +2306,7 @@ def serve_discord_bot(
 
     from services.discord_faction_watchers import DiscordFactionWatchers
     from services.discord_oc_watchers import DiscordOcWatchers
+    from services.discord_weapon_donations import DiscordWeaponDonations
     from services.discord_revive_operations import (
         DiscordReviveOperations,
         revive_chance_below_minimum,
@@ -2322,6 +2323,7 @@ def serve_discord_bot(
         bot, settings, gateway, revive_store, can_manage_alert_channels, logger,
         discord_user_for_torn_id=revive_store.get_discord_user_for_torn_id,
     )
+    DiscordWeaponDonations(bot, settings, can_manage_alert_channels, logger)
     revive_contracts = DiscordReviveOperations(
         bot, settings, gateway, revive_store, can_manage_alert_channels, logger,
         operations=revive_operations,

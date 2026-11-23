@@ -432,6 +432,26 @@ from Torn's faction inventory, which Torn caches for five minutes.
 /ti_armoury_alert action:check faction:GTS
 ```
 
+### Donated weapon register
+
+Manually record weapons donated to each faction, including one or two bonuses,
+quality percentage, damage, accuracy, and the donor's Torn ID and name. The
+optional `donor_discord` field records a Discord member for that entry; it does
+not modify the bot's Torn/Discord account links.
+
+```
+/ti_weapon_add faction:GTS weapon:"Example Rifle" bonus:"Bonus 1" bonus_two:"Bonus 2" quality:91.5 damage:72.45 accuracy:65.75 donor_id:12345 donor_name:"Donor"
+/ti_weapon_list faction:GTS
+/ti_weapon_remove faction:GTS entry_id:1
+```
+
+Quality must be between 0 and 100; damage and accuracy must be non-negative.
+Adding or removing entries requires Manage Channels, Manage Server, or
+Administrator permission. Server members can list entries. The record ID in
+the list identifies the exact entry to remove, even for duplicate weapons.
+This is a manual donation register, not live armoury availability or borrower
+tracking; remove a record when it should no longer appear.
+
 ### OC alerts (`/ti_oc_alerts`)
 
 Per-faction organized-crime alerts with two independent features, each with its

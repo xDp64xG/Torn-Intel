@@ -570,4 +570,7 @@ def test_discord_registers_new_tracker_commands(monkeypatch, tmp_path):
     monkeypatch.setattr(commands.Bot, "run", capture_commands)
     serve_discord_bot("test-token", settings=_Settings(), gateway=None)
 
-    assert {"ti_add_api_key", "ti_armoury_alert", "ti_od_channel"}.issubset(registered)
+    assert {
+        "ti_add_api_key", "ti_armoury_alert", "ti_od_channel",
+        "ti_weapon_add", "ti_weapon_remove", "ti_weapon_list",
+    }.issubset(registered)
