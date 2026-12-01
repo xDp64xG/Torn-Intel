@@ -5,6 +5,7 @@ Turns raw Torn OC crime payloads into parsed slot and CPR rows.
 """
 
 from modules.crimes.parser import CrimeParser
+from services.api_cache import ApiCache, faction_cache_key
 
 
 class CrimeService:
@@ -15,6 +16,9 @@ class CrimeService:
     def __init__(self, gateway, logger):
         self.gateway = gateway
         self.logger = logger
+        settings = getattr(gateway, "settings", None)
+        database_path = getattr(settings, "database_path", None)
+        self.api_cache = ApiCache(database_path) if database_path else None
 
     #######################################################
 
@@ -36,6 +40,18 @@ class CrimeService:
 
     def fetch_snapshot(self, faction=None):
 
+        if self.api_cache is not None:
+            tag, _ = self._resolve_faction_meta(faction)
+            snapshot, _ = self.api_cache.get_or_fetch(
+                faction_cache_key(self.gateway.settings, tag, "oc-snapshot"),
+                60,
+                lambda: self._fetch_snapshot(faction),
+                lambda payload: bool(payload.get("ok")),
+            )
+            return snapshot
+        return self._fetch_snapshot(faction)
+
+    def _fetch_snapshot(self, faction=None):
         faction_tag, faction_id = self._resolve_faction_meta(faction)
         response, has_members = self._fetch_crime_response(pool=faction_tag)
         item_names = self._get_item_name_map()

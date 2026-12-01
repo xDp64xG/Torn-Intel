@@ -1,8 +1,43 @@
-"""Pure helpers for organized-crime payout and participation tracking."""
+"""Helpers for organized-crime payout, participation, and requirement tracking."""
 
 from __future__ import annotations
 
 DAY = 86400
+INVENTORY_CATEGORIES = (
+    "weapons", "armor", "temporary", "medical", "consumables",
+    "drugs", "boosters", "utilities", "loot",
+)
+
+
+def assigned_active_slots(slots):
+    return [
+        row for row in slots
+        if int(row.get("user_id") or 0) > 0
+        and str(row.get("status") or "").lower() in {"recruiting", "planning"}
+    ]
+
+
+def missing_item_slots(slots):
+    return [
+        row for row in assigned_active_slots(slots)
+        if int(row.get("required_item_id") or 0) > 0 and not row.get("item_is_available")
+    ]
+
+
+def cpr_issues(slots, table, overrides):
+    from modules.crimes.requirements import table_minimum
+
+    custom = {(row["crime_name"], row["position"]): row["min_cpr"] for row in overrides}
+    issues = []
+    for row in assigned_active_slots(slots):
+        crime = str(row["crime_name"]).strip().lower()
+        position = str(row["slot_position"]).strip().lower()
+        minimum = custom.get((crime, position), custom.get((crime, "*")))
+        if minimum is None:
+            minimum = table_minimum(table, crime, position)
+        if minimum is None or int(row["checkpoint_pass_rate"]) < minimum:
+            issues.append({**row, "min_cpr": minimum})
+    return issues
 
 
 def as_list(value):

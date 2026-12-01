@@ -1,17 +1,24 @@
-"""Discord alerts for organized-crime payouts and member OC inactivity."""
+"""Discord alerts for OC payouts, inactivity, missing items, and CPR requirements."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
 import time
+from collections import Counter
 from datetime import datetime, timezone
 
 import discord
 from discord import app_commands
 
 from repositories.oc_watch_repository import OcWatchRepository
-from services.oc_watchers import DAY, as_list, format_duration, normalize_members
+from modules.crimes.requirements import crp_table_path, load_crp_table
+from services.crime_service import CrimeService
+from services.faction_alerts import normalize_faction_inventory
+from services.oc_watchers import (
+    DAY, INVENTORY_CATEGORIES, as_list, cpr_issues, format_duration,
+    missing_item_slots, normalize_members,
+)
 
 CRIMES_URL = "https://www.torn.com/factions.php?step=your#/tab=crimes"
 PAYOUT_LOOKBACK_DAYS = 7
@@ -20,6 +27,8 @@ POLL_SECONDS = 900
 DEFAULTS = {
     "oc_payout": {"hours": 24},
     "oc_inactive": {"days": 3, "hour": 18},
+    "oc_items": {"hour": 18, "mention_members": 1},
+    "oc_cpr": {"hour": 18, "mention_members": 0},
 }
 
 
@@ -33,6 +42,7 @@ class DiscordOcWatchers:
         self.logger = logger or logging.getLogger(__name__)
         self.discord_user_for_torn_id = discord_user_for_torn_id or (lambda _torn_id: None)
         self.repository = OcWatchRepository(settings.database_path)
+        self.crimes = CrimeService(gateway, self.logger)
         self.tasks = {}
         self.wakeups = {}
         self.register_commands()
@@ -73,7 +83,7 @@ class DiscordOcWatchers:
         while not self.bot.is_closed():
             event.clear()
             try:
-                if self.enabled("oc_payout", faction.tag) or self.enabled("oc_inactive", faction.tag):
+                if any(self.enabled(kind, faction.tag) for kind in DEFAULTS):
                     await self.poll(faction)
             except Exception as exc:
                 self.logger.warning(f"[{faction.tag}] OC watcher failed: {type(exc).__name__}: {exc}")
@@ -130,6 +140,140 @@ class DiscordOcWatchers:
             if members:
                 self.repository.sync_participation(tag, members, crimes, now, history_from)
             await self.send_inactive_digest(faction, now)
+        due = [kind for kind in ("oc_items", "oc_cpr") if self.daily_due(kind, tag, now)]
+        if due:
+            snapshot = await asyncio.to_thread(self.crimes.fetch_snapshot, faction=tag)
+            if not snapshot.get("ok"):
+                raise RuntimeError(f"Torn OC snapshot failed: {snapshot.get('error', 'incomplete snapshot')}")
+            slots = snapshot["active_slots"]
+            for kind in due:
+                # One feature failing must not suppress the other daily report.
+                try:
+                    await self.send_requirement_digest(kind, faction, slots, now)
+                except Exception as exc:
+                    self.logger.warning(f"[{tag}] {kind} daily alert failed: {type(exc).__name__}: {exc}")
+
+    def daily_due(self, kind, tag, now):
+        today = datetime.fromtimestamp(now, timezone.utc)
+        return (
+            self.enabled(kind, tag)
+            and today.hour >= self.number(kind, tag, "hour")
+            and self.get(kind, tag, "last_sent") != today.strftime("%Y-%m-%d")
+        )
+
+    def inventory_snapshot(self, tag):
+        inventory, failures, timestamps = {}, [], []
+        for category in INVENTORY_CATEGORIES:
+            try:
+                payload = self.gateway.faction_inventory(category, pool=tag)
+                rows = normalize_faction_inventory(payload)
+                # Torn's timestamp describes the source snapshot, not our cache read time.
+                fetched_at = int(payload.get("inventory_timestamp") or payload["_tornintel_fetched_at"])
+                timestamps.append(fetched_at)
+                for item_id, item in rows.items():
+                    inventory[item_id] = {**item, "fetched_at": fetched_at}
+            except Exception as exc:
+                failures.append(category)
+                self.logger.warning(
+                    f"[{tag}] Armoury inventory unavailable for {category}: {type(exc).__name__}: {exc}"
+                )
+        return inventory, failures, min(timestamps) if timestamps else None
+
+    @staticmethod
+    def safe_text(value):
+        return discord.utils.escape_markdown(discord.utils.escape_mentions(str(value)))[:150]
+
+    async def send_requirement_digest(self, kind, faction, slots, now):
+        tag = faction.tag
+        stamp = datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%d")
+        sent = self.repository.reminded_members(tag, kind, stamp)
+        if kind == "oc_items":
+            all_missing = missing_item_slots(slots)
+            demand = Counter(int(row["required_item_id"]) for row in all_missing)
+            rows = [row for row in all_missing if int(row["user_id"]) not in sent]
+            inventory, failures, oldest = (
+                await asyncio.to_thread(self.inventory_snapshot, tag) if rows else ({}, [], None)
+            )
+            lines = []
+            for row in rows:
+                item_id = int(row["required_item_id"])
+                item = inventory.get(item_id)
+                if item:
+                    stock = (
+                        f"{item['amount']} on hand, {item['loaned']} on loan; "
+                        f"snapshot <t:{item['fetched_at']}:R>"
+                    )
+                elif failures:
+                    stock = "unknown (inventory unavailable)"
+                else:
+                    stock = f"0 on hand; snapshot <t:{oldest}:R>"
+                lines.append((row, (
+                    f"needs **{self.safe_text(row['required_item_name'])}** [{item_id}] for "
+                    f"**{self.safe_text(row['crime_name'])}** #{row['crime_id']} / "
+                    f"{self.safe_text(row['slot_position'])}. Armoury: {stock}. "
+                    f"{demand[item_id]} missing slot(s); stock is not reserved."
+                )))
+            title = "OC missing-item reminder"
+            note = "Armoury stock is cached for 12h; on-loan items are not available stock."
+        else:
+            # Reload each digest so edited repository tables take effect without restarting.
+            table = load_crp_table(crp_table_path(tag))
+            rows = cpr_issues(slots, table, self.repository.cpr_overrides(tag))
+            lines = []
+            for row in rows:
+                if int(row["user_id"]) in sent:
+                    continue
+                requirement = (
+                    f"needs **{row['min_cpr']}%**"
+                    if row["min_cpr"] is not None
+                    else "**no matching role rule; officer review needed**"
+                )
+                lines.append((row, (
+                    f"**{self.safe_text(row['crime_name'])}** #{row['crime_id']} / "
+                    f"{self.safe_text(row['slot_position'])}: "
+                    f"**{row['checkpoint_pass_rate']}%** CPR; {requirement}."
+                )))
+            title = "OC CPR officer report"
+            note = "Assigned recruiting/planning roles only. Unknown rules are flagged, not guessed."
+        if lines:
+            channel = await self.channel(self.get(kind, tag, "channel_id"))
+            ping = bool(self.number(kind, tag, "mention_members"))
+            grouped = {}
+            for row, detail in lines:
+                user_id = int(row["user_id"])
+                discord_id = self.discord_user_for_torn_id(user_id) if ping else None
+                who = f"<@{discord_id}>" if discord_id else self.safe_text(row["user_name"])
+                line = f"- {who} [[{user_id}]](https://www.torn.com/profiles.php?XID={user_id}) {detail}"
+                group = grouped.setdefault(user_id, {"lines": [], "discord_id": discord_id})
+                group["lines"].append(line)
+            header = f"**[{tag}] {title}**\n{note}\n<{CRIMES_URL}>"
+            content, members, mentions = header, [], []
+
+            async def send_chunk():
+                await channel.send(
+                    content=content,
+                    allowed_mentions=discord.AllowedMentions(
+                        everyone=False, roles=False, replied_user=False,
+                        users=[discord.Object(id=int(user_id)) for user_id in mentions],
+                    ),
+                    suppress_embeds=True,
+                )
+                self.repository.mark_daily_sent(tag, kind, members, stamp)
+
+            for user_id, group in grouped.items():
+                text = "\n".join(group["lines"])
+                if len(text) > 1600:
+                    raise ValueError(f"Too many OC requirements for member {user_id} to fit in one daily alert.")
+                if len(content) + len(text) + 1 > 1900:
+                    await send_chunk()
+                    content, members, mentions = header, [], []
+                content += "\n" + text
+                members.append(user_id)
+                if group["discord_id"]:
+                    mentions.append(group["discord_id"])
+            if members:
+                await send_chunk()
+        self.set(kind, tag, "last_sent", stamp)
 
     def configured_role(self, kind, tag, guild):
         role_id = self.get(kind, tag, "role_id")
@@ -231,13 +375,15 @@ class DiscordOcWatchers:
             for faction in self.settings.list_factions()[:25]
         ]
 
-        @self.bot.tree.command(name="ti_oc_alerts", description="Configure OC payout reminders and inactivity pings")
+        @self.bot.tree.command(name="ti_oc_alerts", description="Configure OC payout, inactivity, missing-item and CPR alerts")
         @app_commands.default_permissions(manage_channels=True)
         @app_commands.choices(
             faction=faction_choices,
             feature=[
                 app_commands.Choice(name="Payout reminders", value="oc_payout"),
                 app_commands.Choice(name="Members not in an OC", value="oc_inactive"),
+                app_commands.Choice(name="Members missing an OC item", value="oc_items"),
+                app_commands.Choice(name="CPR requirements officer report", value="oc_cpr"),
             ],
             action=[
                 app_commands.Choice(name=name.title(), value=name)
@@ -246,15 +392,16 @@ class DiscordOcWatchers:
         )
         @app_commands.describe(
             faction="Faction key pool to watch",
-            feature="Payout reminders or members without an OC",
+            feature="OC alert feature to configure",
             action="Turn on/off, view status, configure, or dismiss a payout reminder",
             channel="Channel for these alerts",
             role="Role to mention on payout reminders",
             clear_role="Remove the payout reminder role",
             hours="Payout: remind when unpaid this many hours after completion (default 24)",
             days="Inactivity: mention members after this many days without an OC (default 3)",
-            hour="Inactivity: UTC hour to post the daily reminder (default 18)",
+            hour="Daily alerts: UTC hour to post (default 18)",
             crime_id="Payout dismiss: crime ID that was paid manually",
+            mention_members="Item/CPR alerts: ping linked members (items default yes; CPR default no)",
         )
         async def ti_oc_alerts(
             interaction: discord.Interaction,
@@ -268,11 +415,89 @@ class DiscordOcWatchers:
             days: app_commands.Range[int, 1, 60] | None = None,
             hour: app_commands.Range[int, 0, 23] | None = None,
             crime_id: int | None = None,
+            mention_members: bool | None = None,
         ):
             await self.configure(
                 interaction, feature, faction, action, channel, role=role, clear_role=clear_role,
-                hours=hours, days=days, hour=hour, crime_id=crime_id,
+                hours=hours, days=days, hour=hour, crime_id=crime_id, mention_members=mention_members,
             )
+
+        @self.bot.tree.command(name="ti_oc_cpr_rule", description="View or override a faction's OC crime/role CPR minimum")
+        @app_commands.default_permissions(manage_channels=True)
+        @app_commands.choices(
+            faction=faction_choices,
+            action=[app_commands.Choice(name=value.title(), value=value) for value in ("list", "set", "remove")],
+        )
+        @app_commands.describe(
+            faction="Faction whose alert rules should change",
+            action="List overrides, set a minimum, or remove an override",
+            crime="Exact crime name from the table or active OC",
+            position="Exact role label including #number; omit for all roles in this crime",
+            minimum="Minimum CPR percentage; 0 exempts this crime/role",
+        )
+        async def ti_oc_cpr_rule(
+            interaction: discord.Interaction,
+            faction: str,
+            action: str = "list",
+            crime: app_commands.Range[str, 1, 150] | None = None,
+            position: app_commands.Range[str, 1, 150] | None = None,
+            minimum: app_commands.Range[int, 0, 100] | None = None,
+        ):
+            await self.configure_cpr_rule(interaction, faction, action, crime, position, minimum)
+
+    async def configure_cpr_rule(self, interaction, tag, action, crime, position, minimum):
+        faction = self.settings.get_faction(tag)
+        if interaction.guild is None or not self.can_manage(interaction):
+            await interaction.response.send_message("Run this in a server with Manage Channels permission.", ephemeral=True)
+            return
+        if faction is None or not faction.faction_id:
+            await interaction.response.send_message("Choose a configured faction with a Torn faction ID.", ephemeral=True)
+            return
+        tag = faction.tag
+        if action == "list":
+            rows = self.repository.cpr_overrides(tag)
+            text = f"[{tag}] Base rules: {crp_table_path(tag).name}\n"
+            if crime and crime.strip():
+                try:
+                    table = load_crp_table(crp_table_path(tag))
+                except (OSError, ValueError, KeyError, TypeError) as exc:
+                    self.logger.warning(f"[{tag}] Could not load CPR table: {type(exc).__name__}: {exc}")
+                    await interaction.response.send_message(
+                        f"Could not load this faction's CPR table ({type(exc).__name__}); check the bot logs.",
+                        ephemeral=True,
+                    )
+                    return
+                name = crime.strip().lower()
+                entry = table.get(name)
+                text += f"Base roles for {self.safe_text(crime)}:\n"
+                text += "\n".join(
+                    f"- {self.safe_text(role)}: {minimum}%" for role, minimum in entry["positions"].items()
+                ) if entry else "No matching crime in the base table."
+                rows = [row for row in rows if row["crime_name"] == name]
+            text += "\nOverrides (role > whole crime > table):\n"
+            text += "\n".join(
+                f"- {self.safe_text(row['crime_name'])} / {self.safe_text(row['position'])}: {row['min_cpr']}%"
+                for row in rows
+            ) or "None."
+            text += "\nThese overrides affect Discord alerts only; CLI reports retain their existing rules."
+        elif action in ("set", "remove") and crime and crime.strip() and (position is None or position.strip()):
+            if action == "set":
+                if minimum is None or not 0 <= minimum <= 100:
+                    await interaction.response.send_message("Set requires a minimum between 0 and 100.", ephemeral=True)
+                    return
+                self.repository.set_cpr_override(tag, crime, position or "*", minimum)
+                text = f"[{tag}] Alert minimum saved: {self.safe_text(crime)} / {self.safe_text(position or '*')} = {minimum}%."
+            else:
+                removed = self.repository.remove_cpr_override(tag, crime, position or "*")
+                text = f"[{tag}] {'Override removed; base rules apply again.' if removed else 'No matching override found.'}"
+            text += "\nApplies to the next daily alert; already-sent members will not be pinged again today."
+            self.wake(tag)
+        else:
+            await interaction.response.send_message("Choose list, or supply an exact crime name for set/remove.", ephemeral=True)
+            return
+        await interaction.response.send_message(
+            text[:1900], ephemeral=True, allowed_mentions=discord.AllowedMentions.none(),
+        )
 
     def status_text(self, kind, tag):
         channel_id = self.get(kind, tag, "channel_id")
@@ -290,18 +515,27 @@ class DiscordOcWatchers:
             text += f"\nCurrently overdue: {len(overdue)}"
             for row in overdue[:10]:
                 text += f"\n- {row['crime_name']} #{row['crime_id']} (${int(row['money']):,})"
-        else:
+        elif kind == "oc_inactive":
             days = self.number(kind, tag, "days")
             text += f"\nThreshold: {days} days\nDaily post: {self.number(kind, tag, 'hour'):02d}:00 UTC"
             rows = self.repository.inactive_members(tag, now, days)
             text += f"\nCurrently over threshold: {len(rows)}"
             for row in rows[:15]:
                 text += f"\n- {row['user_name']} [{row['user_id']}]: {format_duration(row['idle_seconds'])}"
+        else:
+            text += f"\nDaily post: {self.number(kind, tag, 'hour'):02d}:00 UTC"
+            text += f"\nMember pings: {'on' if self.number(kind, tag, 'mention_members') else 'off'}"
+            if kind == "oc_items":
+                text += "\nArmoury inventory cache: 12h; missing-item reminders also post when stock is zero/unknown."
+            else:
+                text += f"\nRules: {crp_table_path(tag).name}"
+                text += f"\nCustom alert overrides: {len(self.repository.cpr_overrides(tag))} (/ti_oc_cpr_rule)"
+            text += f"\nLast daily check: {self.get(kind, tag, 'last_sent', 'never')}"
         return text[:1900]
 
     async def configure(
         self, interaction, kind, tag, action, channel, *,
-        role=None, clear_role=False, hours=None, days=None, hour=None, crime_id=None,
+        role=None, clear_role=False, hours=None, days=None, hour=None, crime_id=None, mention_members=None,
     ):
         faction = self.settings.get_faction(tag)
         if faction is None or not faction.faction_id:
@@ -312,6 +546,10 @@ class DiscordOcWatchers:
             return
         if kind not in DEFAULTS or action not in ("on", "off", "status", "configure", "dismiss"):
             await interaction.response.send_message("Unknown OC alert feature or action.", ephemeral=True)
+            return
+        tag = faction.tag
+        if mention_members is not None and kind not in ("oc_items", "oc_cpr"):
+            await interaction.response.send_message("mention_members applies to item and CPR alerts only.", ephemeral=True)
             return
         if action == "status":
             await interaction.response.send_message(
@@ -380,6 +618,8 @@ class DiscordOcWatchers:
         for name, value in (("hours", hours), ("days", days), ("hour", hour)):
             if value is not None and name in DEFAULTS[kind]:
                 self.set(kind, tag, name, int(value))
+        if mention_members is not None:
+            self.set(kind, tag, "mention_members", int(mention_members))
         if action == "on":
             self.set(kind, tag, "enabled", "1")
         self.wake(tag)

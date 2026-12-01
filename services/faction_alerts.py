@@ -204,10 +204,13 @@ def normalize_faction_inventory(response: dict) -> dict[int, dict]:
 
 
 def format_armoury_stock_alert(item: dict) -> str:
-    return (
+    text = (
         f"{item['item_name']} [{item['item_id']}]: {item['amount']} in stock, "
         f"{item['loaned']} on loan (threshold {item['threshold']})"
     )
+    if item.get("snapshot_at"):
+        text += f" - snapshot <t:{int(item['snapshot_at'])}:R>"
+    return text
 
 
 def normalize_faction_contributors(response: dict) -> list[dict]:
@@ -268,6 +271,7 @@ class ArmouryStockTracker:
                         "loaned": current["loaned"] if current else 0,
                         "threshold": int(item["threshold"]),
                         "category": category,
+                        "snapshot_at": response.get("inventory_timestamp") or response.get("_tornintel_fetched_at"),
                     })
         return alerts
 

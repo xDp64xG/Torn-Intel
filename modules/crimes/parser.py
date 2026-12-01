@@ -62,7 +62,8 @@ class CrimeParser:
                 ):
                     continue
 
-                position = slot.get("position") or "Unknown"
+                position_info = slot.get("position_info") or {}
+                position = position_info.get("label") or slot.get("position") or "Unknown"
                 cpr = int(slot.get("checkpoint_pass_rate") or 0)
 
                 parsed.append(

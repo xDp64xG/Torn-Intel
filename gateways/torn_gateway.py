@@ -16,8 +16,12 @@ from __future__ import annotations
 
 import time
 
+from services.api_cache import ApiCache, faction_cache_key
+from services.faction_alerts import normalize_faction_inventory
+
 
 V1_ONLY_ERROR_CODE = 22
+INVENTORY_CACHE_SECONDS = 12 * 3600
 
 
 class TornGateway:
@@ -28,6 +32,7 @@ class TornGateway:
         self.settings = settings
         self.logger = logger
         self.key_manager = key_manager
+        self.api_cache = ApiCache(settings.database_path) if getattr(settings, "database_path", None) else None
 
     #######################################################
 
@@ -192,7 +197,29 @@ class TornGateway:
         )
 
     def faction_inventory(self, category, pool="default"):
-        """Get one category of a faction's cached inventory, paginating if needed."""
+        """Share a validated 12-hour inventory snapshot across callers and restarts."""
+        cache = getattr(self, "api_cache", None)
+        if cache is None:
+            return self._fetch_faction_inventory(category, pool)
+
+        def valid(payload):
+            if not isinstance(payload, dict) or payload.get("error"):
+                return False
+            normalize_faction_inventory(payload)
+            return True
+
+        payload, fetched_at = cache.get_or_fetch(
+            faction_cache_key(self.settings, pool, f"inventory:{category}"),
+            INVENTORY_CACHE_SECONDS,
+            lambda: self._fetch_faction_inventory(category, pool),
+            valid,
+        )
+        if isinstance(payload, dict) and not payload.get("error"):
+            return {**payload, "_tornintel_fetched_at": fetched_at}
+        return payload
+
+    def _fetch_faction_inventory(self, category, pool):
+        """Read all pages before allowing an inventory response into the cache."""
         inventory = []
         first_response = None
         offset = 0

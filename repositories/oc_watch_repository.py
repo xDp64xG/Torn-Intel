@@ -35,6 +35,20 @@ class OcWatchRepository:
                     is_in_oc INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY (faction_tag, user_id)
                 );
+                CREATE TABLE IF NOT EXISTS discord_oc_daily_deliveries (
+                    faction_tag TEXT NOT NULL,
+                    feature TEXT NOT NULL,
+                    user_id INTEGER NOT NULL,
+                    sent_day TEXT NOT NULL,
+                    PRIMARY KEY (faction_tag, feature, user_id)
+                );
+                CREATE TABLE IF NOT EXISTS discord_oc_cpr_overrides (
+                    faction_tag TEXT NOT NULL,
+                    crime_name TEXT NOT NULL,
+                    position TEXT NOT NULL,
+                    min_cpr INTEGER NOT NULL CHECK (min_cpr BETWEEN 0 AND 100),
+                    PRIMARY KEY (faction_tag, crime_name, position)
+                );
             """)
 
     @contextmanager
@@ -151,3 +165,39 @@ class OcWatchRepository:
             return conn.execute(
                 "SELECT 1 FROM discord_oc_participation WHERE faction_tag = ? LIMIT 1", (tag,),
             ).fetchone() is not None
+
+    def reminded_members(self, tag, feature, day):
+        with self.connect() as conn:
+            return {row["user_id"] for row in conn.execute(
+                "SELECT user_id FROM discord_oc_daily_deliveries "
+                "WHERE faction_tag = ? AND feature = ? AND sent_day = ?",
+                (tag, feature, day),
+            )}
+
+    def mark_daily_sent(self, tag, feature, user_ids, day):
+        with self.connect() as conn:
+            conn.executemany(
+                "INSERT OR REPLACE INTO discord_oc_daily_deliveries VALUES (?, ?, ?, ?)",
+                [(tag, feature, int(user_id), day) for user_id in user_ids],
+            )
+
+    def cpr_overrides(self, tag):
+        with self.connect() as conn:
+            return [dict(row) for row in conn.execute(
+                "SELECT crime_name, position, min_cpr FROM discord_oc_cpr_overrides "
+                "WHERE faction_tag = ? ORDER BY crime_name, position", (tag,),
+            )]
+
+    def set_cpr_override(self, tag, crime_name, position, minimum):
+        with self.connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO discord_oc_cpr_overrides VALUES (?, ?, ?, ?)",
+                (tag, crime_name.strip().lower(), position.strip().lower(), int(minimum)),
+            )
+
+    def remove_cpr_override(self, tag, crime_name, position):
+        with self.connect() as conn:
+            return conn.execute(
+                "DELETE FROM discord_oc_cpr_overrides WHERE faction_tag = ? AND crime_name = ? AND position = ?",
+                (tag, crime_name.strip().lower(), position.strip().lower()),
+            ).rowcount > 0

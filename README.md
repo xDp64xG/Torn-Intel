@@ -146,7 +146,8 @@ Discord commands:
 - Slash: `/ti_shoplifting` start, update, stop, test, explain, or view shoplifting alerts per area, with per-area trigger and security filters.
 - Slash: `/ti_retal` enable or disable per-faction retal tracking, choose all/ranked-war attacks, set its alert channel and an optional role to mention.
 - Slash: `/ti_chain_saver` enable or disable per-faction chain warnings, configure timer thresholds, and select a role to mention.
-- Slash: `/ti_oc_alerts` per-faction OC payout reminders and daily pings for members who have not joined an OC in X days.
+- Slash: `/ti_oc_alerts` per-faction payout reminders, inactivity pings, missing-item pings, and daily CPR officer reports.
+- Slash: `/ti_oc_cpr_rule` list, set, or remove per-faction crime/role CPR overrides for Discord alerts.
 - Slash: `/ti_reaction_role` post a message that grants roles when members react, with multiple emoji → role bindings per message.
 - Prefix: `!ti <command>` to run any CLI command string.
 - Long-running jobs: `!ti_bg`, `!ti_jobs`, `!ti_stop`, `!ti_output` (slash equivalents included).
@@ -424,7 +425,12 @@ Set a per-faction alert channel and item thresholds, then use `action:check` to
 check immediately. Alerts show the quantity physically in the armoury and the
 quantity on loan separately. The threshold applies only to the in-stock
 quantity; loaned items are not added to or subtracted from it. Both counts come
-from Torn's faction inventory, which Torn caches for five minutes.
+from Torn's faction inventory, which Torn caches for five minutes. TornIntel
+additionally caches each faction/category for **12 hours**, shared with OC item
+alerts, including across bot restarts and CLI processes using the same database.
+`action:check` checks the cached snapshot, fetching only if it has expired; alert
+lines show the snapshot age. This deliberately reduces stock-check freshness
+to avoid repeated API reads.
 
 ```
 /ti_armoury_alert action:channel faction:GTS channel_ref:#armoury
@@ -455,14 +461,17 @@ tracking; remove a record when it should no longer appear.
 
 ### OC alerts (`/ti_oc_alerts`)
 
-Per-faction organized-crime alerts with two independent features, each with its
-own channel and settings. Both start **off** and poll every 15 minutes.
+Per-faction organized-crime alerts with four independent features, each with its
+own channel and settings. All start **off** and poll every 15 minutes. Daily
+features run on the first poll at or after `hour` UTC (default 18).
 
 ```
 /ti_oc_alerts faction:GTS feature:Payout reminders action:on channel:#oc role:@Bankers hours:24
 /ti_oc_alerts faction:GTS feature:Payout reminders action:dismiss crime_id:123456
 /ti_oc_alerts faction:GTS feature:Members not in an OC action:on channel:#oc days:3 hour:18
 /ti_oc_alerts faction:GTS feature:Members not in an OC action:status
+/ti_oc_alerts faction:GTS feature:Members missing an OC item action:on channel:#oc-items hour:18
+/ti_oc_alerts faction:GTS feature:CPR requirements officer report action:on channel:#oc-officers hour:18 mention_members:false
 ```
 
 - **Payout reminders**: successful crimes with a cash reward that have not been
@@ -474,10 +483,56 @@ own channel and settings. Both start **off** and poll every 15 minutes.
   with `/add` are mentioned; others are listed by name. Tracking is seeded from
   the last 7+ days of completed crimes, so members with no history are counted
   from that point (or from when they joined the faction).
+- **Members missing an OC item**: assigned recruiting/planning members whose
+  required item is unavailable get one daily reminder. It names the item,
+  crime, and role, with cached armoury stock, loans, snapshot age, and the number
+  of missing slots needing that item. Stock is not reserved or promised to each
+  member. Reminders still post if stock is zero or cannot be read; inventory
+  errors are logged and explicitly shown as **unknown**, never zero.
+- **CPR requirements officer report**: daily report of assigned active roles
+  below their exact table minimum, without member pings by default. GTS and
+  other factions use `data/oc_crp_table.json`; GTH uses
+  `data/oc_crp_table_gth.json`. The numeric role `min_cpr` values are authoritative,
+  not the tables' prose summaries or the older tier defaults. Numbered roles use
+  Torn's `position_info.label`. Unknown crime/role rules are explicitly flagged
+  for officer review, not assigned a guessed minimum. Zero minimums are exempt.
+- Set `mention_members:false` or `true` for either item or CPR alerts. Mentions
+  require members to link their Torn accounts with `/add`. Unlinked members
+  appear by name with Torn profile links; role/everyone mentions are disabled.
+- Daily delivery records persist per faction, feature, and member, preventing
+  repeat mentions after restarts, toggling alerts, or retrying failed later
+  message chunks. Resolved requirements disappear on the next daily check.
+- Both new daily features share one OC snapshot. Snapshots are cached for 60
+  seconds across OC live sync and alert callers using the same database. Armoury
+  inventory is fetched on demand, once per category per 12-hour cache lifetime,
+  including all pages; concurrent callers share one refresh. Invalid/error
+  responses are not cached. Separate databases/machines cannot share this lock,
+  so unrelated API use can still exhaust a key's limit.
+- Current stock comes from faction **inventory**, not reconstructed armoury news:
+  news is useful for usage history but cannot guarantee a complete stock baseline.
+  The faction key needs limited-access inventory permission and faction API access.
 - OC delay alerts use the crime name from Torn, so new crime names don't need
   their own templates or CPR rules. Live sync checks additional pages of active
   crimes when the first response is paginated. An alert is sent once a planning
   crime is past its ready time and an assigned member is traveling or in hospital.
+
+Customize CPR alert minimums without editing the repository tables (Manage
+Channels permission required):
+
+```
+/ti_oc_cpr_rule faction:GTS action:list crime:"Best of the Lot"
+/ti_oc_cpr_rule faction:GTS action:set crime:"Best of the Lot" position:Muscle minimum:60
+/ti_oc_cpr_rule faction:GTS action:set crime:"Best of the Lot" minimum:55
+/ti_oc_cpr_rule faction:GTS action:remove crime:"Best of the Lot" position:Muscle
+```
+
+An exact role override wins over a whole-crime override, then the faction table
+applies. Omit `position` to override every role in that crime; `minimum:0` exempts
+it. Use exact crime and numbered-role names. `list` without a crime shows saved
+overrides. Changes apply to the next daily digest and do not send extra reminders
+that day. These overrides affect **Discord alerts only**, not CLI CPR reports.
+Base table edits are picked up by the next daily digest without restarting.
+After deploying, restart the bot to register the new slash command/options.
 
 ### Chain saving (`/ti_chain_saver`)
 
@@ -1075,7 +1130,7 @@ python main.py sync crimes --mode backfill --pages 80
 # Audit required items vs outstanding armoury holders
 python main.py report crimes oc_item_audit
 
-# CPR report with thresholds from for context/oc_rules.json (if present)
+# CPR report using faction tables, with legacy rule fallbacks
 python main.py report crimes oc_cpr
 
 # Current faction members not in active recruiting/planning crimes
@@ -1360,14 +1415,19 @@ python main.py crime_rules remove_crime --crime-name "Bidding War"
 ```
 
 Rule priority used by `oc_cpr`:
-1. Crime + position override.
-2. Crime default override.
-3. Tier default (1-10).
-4. Fallback `0`.
+1. Faction table role minimum (`data/oc_crp_table_gth.json` for GTH,
+   `data/oc_crp_table.json` otherwise). An unknown role in a known crime uses
+   that crime's highest table minimum in the CLI report.
+2. Legacy crime + position override from `data/oc_rules.json`.
+3. Legacy crime default override.
+4. Legacy tier default (1-10).
+5. Fallback `0`.
 
 This makes it easy to add new crimes over time with command-only maintenance.
 
-`oc_cpr` compares each active slot CPR against per-level defaults and optional crime/position overrides from `for context/oc_rules.json`.
+Discord CPR alerts use the same faction tables but flag unknown roles for officer
+review instead of guessing. `/ti_oc_cpr_rule` overrides are separate, per-faction,
+and apply only to those alerts.
 
 ### Managing Item Prices
 

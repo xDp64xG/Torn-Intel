@@ -51,6 +51,15 @@ def test_armoury_stock_check_batches_items_by_category():
     assert [(alert["item_id"], alert["amount"]) for alert in alerts] == [(101, 1), (102, 0)]
 
 
+def test_armoury_stock_alert_displays_cached_snapshot_age():
+    gateway = Mock()
+    gateway.faction_inventory.return_value = {
+        "inventory": [], "inventory_timestamp": 1_800_000_000, "_tornintel_fetched_at": 1_800_000_100,
+    }
+    alerts = ArmouryStockTracker(gateway, _StockStore()).check_faction(SimpleNamespace(faction_id=99, tag="GTS"))
+    assert "snapshot <t:1800000000:R>" in format_armoury_stock_alert(alerts[0])
+
+
 def test_armoury_stock_aggregates_inventory_and_separate_loans_across_pages(monkeypatch):
     gateway = object.__new__(TornGateway)
     calls = []

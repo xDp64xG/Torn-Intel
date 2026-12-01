@@ -201,6 +201,32 @@
       ]
     },
     {
+      "name": "Disorderly Conduct",
+      "tier": 2,
+      "roles": [
+        {
+          "position": "Arsonist",
+          "weight": 0.124,
+          "min_cpr": 60
+        },
+        {
+          "position": "Looter",
+          "weight": 0.497,
+          "min_cpr": 60
+        },
+        {
+          "position": "Muscle",
+          "weight": 0.379,
+          "min_cpr": 60
+        },
+        {
+          "position": "Vandal",
+          "weight": 0.379,
+          "min_cpr": 60
+        }
+      ]
+    },
+    {
       "name": "Thou Shalt Not Steal",
       "tier": 2,
       "roles": [
@@ -340,6 +366,33 @@
         {
           "position": "Robber #2",
           "weight": 0.2368,
+          "min_cpr": 65
+        }
+      ]
+    },
+    {
+      "name": "Earn Your Stripes",
+      "tier": 4,
+      "success_chance": 0.7331,
+      "roles": [
+        {
+          "position": "Muscle",
+          "weight": 0.25,
+          "min_cpr": 65
+        },
+        {
+          "position": "Cat Burglar",
+          "weight": 0.25,
+          "min_cpr": 65
+        },
+        {
+          "position": "Hunter",
+          "weight": 0.25,
+          "min_cpr": 65
+        },
+        {
+          "position": "Picklock",
+          "weight": 0.25,
           "min_cpr": 65
         }
       ]

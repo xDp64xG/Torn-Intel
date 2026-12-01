@@ -77,3 +77,6 @@ data/*.pid
 !/tests/unit/test_bank_request_lifecycle.py
 !/tests/unit/test_faction_alerts.py
 !/tests/unit/test_faction_watchers.py
+!/tests/unit/test_api_cache.py
+!/tests/unit/test_oc_watchers.py
+!/tests/unit/test_crime_service.py
