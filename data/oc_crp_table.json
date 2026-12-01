@@ -394,7 +394,8 @@
           "position": "Picklock",
           "weight": 0.25,
           "min_cpr": 65
-        },
+        }
+      ]
     },
     {
       "name": "Snow Blind",
