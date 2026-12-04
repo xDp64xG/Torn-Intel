@@ -183,10 +183,10 @@ class DiscordOcWatchers:
     def safe_text(value):
         return discord.utils.escape_markdown(discord.utils.escape_mentions(str(value)))[:150]
 
-    async def send_requirement_digest(self, kind, faction, slots, now):
+    async def send_requirement_digest(self, kind, faction, slots, now, *, force=False, channel=None):
         tag = faction.tag
         stamp = datetime.fromtimestamp(now, timezone.utc).strftime("%Y-%m-%d")
-        sent = self.repository.reminded_members(tag, kind, stamp)
+        sent = set() if force else self.repository.reminded_members(tag, kind, stamp)
         if kind == "oc_items":
             all_missing = missing_item_slots(slots)
             demand = Counter(int(row["required_item_id"]) for row in all_missing)
@@ -207,11 +207,16 @@ class DiscordOcWatchers:
                     stock = "unknown (inventory unavailable)"
                 else:
                     stock = f"0 on hand; snapshot <t:{oldest}:R>"
+                ready_at = row.get("ready_at")
+                planned_start = (
+                    f"Planned start: <t:{ready_at}:F> (<t:{ready_at}:R>)."
+                    if ready_at else "Planned start: not scheduled yet."
+                )
                 lines.append((row, (
                     f"needs **{self.safe_text(row['required_item_name'])}** [{item_id}] for "
                     f"**{self.safe_text(row['crime_name'])}** #{row['crime_id']} / "
                     f"{self.safe_text(row['slot_position'])}. Armoury: {stock}. "
-                    f"{demand[item_id]} missing slot(s); stock is not reserved."
+                    f"{demand[item_id]} missing slot(s); stock is not reserved. {planned_start}"
                 )))
             title = "OC missing-item reminder"
             note = "Armoury stock is cached for 12h; on-loan items are not available stock."
@@ -235,10 +240,11 @@ class DiscordOcWatchers:
                 )))
             title = "OC CPR officer report"
             note = "Assigned recruiting/planning roles only. Unknown rules are flagged, not guessed."
+        grouped = {}
         if lines:
-            channel = await self.channel(self.get(kind, tag, "channel_id"))
+            if channel is None:
+                channel = await self.channel(self.get(kind, tag, "channel_id"))
             ping = bool(self.number(kind, tag, "mention_members"))
-            grouped = {}
             for row, detail in lines:
                 user_id = int(row["user_id"])
                 discord_id = self.discord_user_for_torn_id(user_id) if ping else None
@@ -274,6 +280,7 @@ class DiscordOcWatchers:
             if members:
                 await send_chunk()
         self.set(kind, tag, "last_sent", stamp)
+        return len(grouped)
 
     def configured_role(self, kind, tag, guild):
         role_id = self.get(kind, tag, "role_id")
@@ -293,11 +300,17 @@ class DiscordOcWatchers:
             return
         channel = await self.channel(self.get("oc_payout", tag, "channel_id"))
         role = self.configured_role("oc_payout", tag, getattr(channel, "guild", None))
-        lines = [
-            f"**{row['crime_name']}** (T{row['difficulty']}, #{row['crime_id']}) - "
-            f"${int(row['money']):,}, completed <t:{row['executed_at']}:R>"
-            for row in overdue[:20]
-        ]
+        lines = []
+        for row in overdue[:20]:
+            rewards = []
+            if row["money"]:
+                rewards.append(f"${int(row['money']):,}")
+            if row["item_count"]:
+                rewards.append(f"{int(row['item_count']):,} item(s)")
+            lines.append(
+                f"**{row['crime_name']}** (T{row['difficulty']}, #{row['crime_id']}) - "
+                f"{' + '.join(rewards)}, completed <t:{row['executed_at']}:R>"
+            )
         if len(overdue) > 20:
             lines.append(f"...and {len(overdue) - 20} more")
         embed = discord.Embed(
@@ -375,7 +388,7 @@ class DiscordOcWatchers:
             for faction in self.settings.list_factions()[:25]
         ]
 
-        @self.bot.tree.command(name="ti_oc_alerts", description="Configure OC payout, inactivity, missing-item and CPR alerts")
+        @self.bot.tree.command(name="ti_oc_alerts", description="Configure OC alerts or post missing-item and CPR reports now")
         @app_commands.default_permissions(manage_channels=True)
         @app_commands.choices(
             faction=faction_choices,
@@ -387,13 +400,13 @@ class DiscordOcWatchers:
             ],
             action=[
                 app_commands.Choice(name=name.title(), value=name)
-                for name in ("on", "off", "status", "configure", "dismiss")
+                for name in ("on", "off", "status", "configure", "dismiss", "post")
             ],
         )
         @app_commands.describe(
             faction="Faction key pool to watch",
             feature="OC alert feature to configure",
-            action="Turn on/off, view status, configure, or dismiss a payout reminder",
+            action="Turn on/off, view status, configure, dismiss payouts, or force post an item/CPR report",
             channel="Channel for these alerts",
             role="Role to mention on payout reminders",
             clear_role="Remove the payout reminder role",
@@ -544,10 +557,15 @@ class DiscordOcWatchers:
         if interaction.guild is None or not self.can_manage(interaction):
             await interaction.response.send_message("Run this in a server with Manage Channels permission.", ephemeral=True)
             return
-        if kind not in DEFAULTS or action not in ("on", "off", "status", "configure", "dismiss"):
+        if kind not in DEFAULTS or action not in ("on", "off", "status", "configure", "dismiss", "post"):
             await interaction.response.send_message("Unknown OC alert feature or action.", ephemeral=True)
             return
         tag = faction.tag
+        if action == "post" and kind not in ("oc_items", "oc_cpr"):
+            await interaction.response.send_message(
+                "Post applies to missing-item and CPR officer reports only.", ephemeral=True,
+            )
+            return
         if mention_members is not None and kind not in ("oc_items", "oc_cpr"):
             await interaction.response.send_message("mention_members applies to item and CPR alerts only.", ephemeral=True)
             return
@@ -596,6 +614,31 @@ class DiscordOcWatchers:
         if not (permissions.view_channel and permissions.send_messages and permissions.embed_links):
             await interaction.followup.send(
                 "The bot needs View Channel, Send Messages, and Embed Links in the alert channel.", ephemeral=True,
+            )
+            return
+        if action == "post":
+            try:
+                snapshot = await asyncio.to_thread(self.crimes.fetch_snapshot, faction=tag)
+                if not snapshot.get("ok"):
+                    raise RuntimeError(f"Torn OC snapshot failed: {snapshot.get('error', 'incomplete snapshot')}")
+                count = await self.send_requirement_digest(
+                    kind, faction, snapshot["active_slots"], int(time.time()), force=True, channel=target,
+                )
+            except (discord.HTTPException, OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:
+                self.logger.warning(f"[{tag}] {kind} forced alert failed: {type(exc).__name__}: {exc}")
+                await interaction.followup.send(
+                    f"Could not post the report ({type(exc).__name__}); check the bot logs. "
+                    "Any earlier chunks may already have been delivered.",
+                    ephemeral=True,
+                )
+                return
+            result = (
+                f"Posted {kind} for {count} member(s) in <#{target.id}>."
+                if count else f"No current {kind} issues to post."
+            )
+            await interaction.followup.send(
+                f"[{tag}] {result} This counts as today's daily check; automatic alert settings are unchanged.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none(),
             )
             return
         if role is not None and clear_role:

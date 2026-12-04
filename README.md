@@ -472,12 +472,15 @@ features run on the first poll at or after `hour` UTC (default 18).
 /ti_oc_alerts faction:GTS feature:Members not in an OC action:status
 /ti_oc_alerts faction:GTS feature:Members missing an OC item action:on channel:#oc-items hour:18
 /ti_oc_alerts faction:GTS feature:CPR requirements officer report action:on channel:#oc-officers hour:18 mention_members:false
+/ti_oc_alerts faction:GTS feature:Members missing an OC item action:post
+/ti_oc_alerts faction:GTS feature:CPR requirements officer report action:post
 ```
 
-- **Payout reminders**: successful crimes with a cash reward that have not been
+- **Payout reminders**: successful crimes with cash or item rewards that have not been
   paid through Torn's payout system `hours` (default 24) after completion are
   listed in a reminder, repeated every `hours` while unpaid (crimes older than
-  7 days are dropped). Crimes paid manually can be silenced with `dismiss`.
+  7 days are dropped). Reminders show cash amounts and item quantities. Crimes
+  paid manually can be silenced with `dismiss`.
 - **Members not in an OC**: once a day at `hour` UTC (default 18) members who
   have gone `days` (default 3) without being in an OC are listed. Members linked
   with `/add` are mentioned; others are listed by name. Tracking is seeded from
@@ -486,7 +489,11 @@ features run on the first poll at or after `hour` UTC (default 18).
 - **Members missing an OC item**: assigned recruiting/planning members whose
   required item is unavailable get one daily reminder. It names the item,
   crime, and role, with cached armoury stock, loans, snapshot age, and the number
-  of missing slots needing that item. Stock is not reserved or promised to each
+  of missing slots needing that item. Each reminder appends the planned start
+  from Torn's `ready_at`, displayed in the reader's local time and as a relative
+  time. This is when the crime will be ready, not a guarantee of execution.
+  Crimes without a `ready_at` show **not scheduled yet**.
+  Stock is not reserved or promised to each
   member. Reminders still post if stock is zero or cannot be read; inventory
   errors are logged and explicitly shown as **unknown**, never zero.
 - **CPR requirements officer report**: daily report of assigned active roles
@@ -499,6 +506,14 @@ features run on the first poll at or after `hour` UTC (default 18).
 - Set `mention_members:false` or `true` for either item or CPR alerts. Mentions
   require members to link their Torn accounts with `/add`. Unlinked members
   appear by name with Torn profile links; role/everyone mentions are disabled.
+- Use `action:post` to force a current missing-item or CPR report immediately,
+  even while automatic alerts are off or the report was already sent today.
+  It uses the configured channel, or an optional `channel` for this post only,
+  and the feature's configured member mentions (which can repeat today's pings).
+  It counts as today's daily check, preventing another automatic report today,
+  without changing enabled status, channel settings, or the daily hour. If no
+  issues remain, the command confirms this privately rather than posting an
+  empty report. Manage Channels permission is required; normal caches still apply.
 - Daily delivery records persist per faction, feature, and member, preventing
   repeat mentions after restarts, toggling alerts, or retrying failed later
   message chunks. Resolved requirements disappear on the next daily check.
@@ -1388,6 +1403,24 @@ CPR coloring in `oc_cpr`:
 - Red `LOW`: CPR is more than 2 points below minimum.
 
 Crimes command output is colorized in terminal for faster scanning (`search`, `oc_item_audit`, `oc_outside`, `oc_cpr`, and `crime_rules show`).
+
+### OC CRP Fit userscript
+
+Install or update `scripts/tampermonkey/Torn OC CRP Fit.user.js` (version 1.6.4).
+It loads the selected GTS/GTH/custom JSON on every page load and refreshes it
+hourly while the OC tab is open. Published JSON additions, including new crime
+names and roles, are detected automatically without another userscript update.
+The saved table is shown immediately; request failures keep that copy (or the
+embedded offline table) and emit a browser-console warning. The Tampermonkey
+**Refresh CRP table** menu command checks for changes immediately.
+Card detection uses Torn's actual slot headers, so role words in crime
+descriptions do not hide occupied/planning slots on desktop or mobile.
+
+Run its regression checks with `node tests/unit/test_oc_crp_fit.js`.
+For the DOM regression, serve `tests/unit/test_oc_crp_fit_dom.html` at
+`/factions.php?step=your#/tab=crimes` and the userscript at its normal
+`/scripts/tampermonkey/` path. Its page title reports PASS/FAIL after checking
+all nine slot overlays on both desktop and mobile layouts.
 
 ### Crime Template Rules (Tier + Override Management)
 

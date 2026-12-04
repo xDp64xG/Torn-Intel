@@ -1,0 +1,192 @@
+'use strict';
+
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const root = path.resolve(__dirname, '..', '..');
+const script = fs.readFileSync(path.join(root, 'scripts', 'tampermonkey', 'Torn OC CRP Fit.user.js'), 'utf8');
+const currentTable = JSON.parse(fs.readFileSync(path.join(root, 'data', 'oc_crp_table.json'), 'utf8'));
+const newNames = ['Disorderly Conduct', 'Earn Your Stripes'];
+const oldTable = { crimes: currentTable.crimes.filter(crime => !newNames.includes(crime.name)) };
+
+function harness(start = false) {
+  const storage = new Map([['gts_crp_table_cache_2_GTS', JSON.stringify(oldTable)]]);
+  const requests = [];
+  const warnings = [];
+  const intervals = [];
+  const context = vm.createContext({
+    GM_getValue: (key, fallback) => storage.has(key) ? storage.get(key) : fallback,
+    GM_setValue: (key, value) => storage.set(key, value),
+    GM_registerMenuCommand: () => {},
+    GM_addStyle: () => {},
+    GM_xmlhttpRequest: options => requests.push(options),
+    console: { log: () => {}, warn: message => warnings.push(message) },
+    document: { getElementById: () => null, addEventListener: () => {}, body: {} },
+    window: { addEventListener: () => {} },
+    location: { pathname: '/factions.php', search: '?step=your', hash: '' },
+    MutationObserver: class { observe() {} },
+    URLSearchParams,
+    clearTimeout,
+    setInterval: (callback, delay) => intervals.push({ callback, delay })
+  });
+  const instrumented = script.replace('  const initialTableRequest = loadTable();', `
+  globalThis.testApi = {
+    loadTable, setTableProfile, tableCacheKey, crimeIn, collectCardSlots, scan,
+    names: () => Array.from(crimesByName.keys()),
+    highlights: () => highlights,
+    useSlots: slots => {
+      collectSlots = () => slots;
+      drawHighlights = () => {};
+      renderPanel = () => {};
+    }
+  };
+  ${start ? '' : 'return;'}
+  const initialTableRequest = loadTable();`);
+  assert.notStrictEqual(instrumented, script);
+  vm.runInContext(instrumented, context);
+  return { api: context.testApi, storage, requests, warnings, intervals, context };
+}
+
+function reply(request, data) {
+  request.onload({ status: 200, responseText: JSON.stringify(data) });
+}
+
+async function newJsonCrimesAreHighlightedDespiteAnOldCache() {
+  const h = harness();
+  const pending = h.api.loadTable();
+  assert.strictEqual(h.requests.length, 1, 'a saved table must not prevent a remote refresh');
+  assert(!h.api.names().includes('disorderly conduct'));
+  reply(h.requests[0], currentTable);
+  await pending;
+
+  const results = [];
+  for (const name of newNames) {
+    const title = { children: [], textContent: name };
+    const card = {
+      textContent: name,
+      querySelector: () => null,
+      querySelectorAll: selector => selector === 'a[href]' ? [] : [title]
+    };
+    const crime = h.api.crimeIn(card);
+    assert(crime, `${name} should be discovered from JSON`);
+    const role = crime.roles[0];
+    const slot = {
+      textContent: `${role.position} Join ${role.min_cpr}%`,
+      className: 'waitingJoin_test',
+      querySelector: selector => selector.includes('successChance') ? { textContent: `${role.min_cpr}%` } : null,
+      querySelectorAll: () => [{ children: [], textContent: role.position }]
+    };
+    h.api.collectCardSlots(results, card, crime, [slot]);
+  }
+  assert.strictEqual(results.length, 2);
+  assert.deepStrictEqual(results.map(entry => entry.level), [2, 4]);
+  h.api.useSlots(results);
+  h.context.location.hash = '#/tab=crimes';
+  h.api.scan();
+  assert.strictEqual(h.api.highlights().length, 2);
+  assert(h.api.highlights().every(entry => ['crp-best', 'crp-ok'].includes(entry.kind)));
+}
+
+async function futureCrimeNamesNeedNoScriptChangesAndRequestsAreDeduplicated() {
+  const h = harness();
+  const first = h.api.loadTable();
+  const second = h.api.loadTable();
+  assert.strictEqual(h.requests.length, 1);
+  const future = {
+    name: 'A Completely New Crime', tier: 5,
+    roles: [{ position: 'A New Role', weight: 1, min_cpr: 70 }]
+  };
+  reply(h.requests[0], { crimes: [...currentTable.crimes, future] });
+  await Promise.all([first, second]);
+  assert(h.api.names().includes('a completely new crime'));
+  const refresh = h.api.loadTable();
+  assert.strictEqual(h.requests.length, 2, 'a subsequent refresh must request newer JSON');
+  reply(h.requests[1], { crimes: [future] });
+  await refresh;
+  assert.strictEqual(h.api.names().length, 1, 'removed JSON crimes should not linger');
+}
+
+async function oldProfileResponsesCannotReplaceTheSelectedTable() {
+  const h = harness();
+  const gts = h.api.loadTable();
+  h.api.setTableProfile('GTH');
+  const gth = h.api.loadTable();
+  const gthTable = { crimes: [{ name: 'GTH Only', tier: 2, roles: [{ position: 'Driver', weight: 1, min_cpr: 70 }] }] };
+  reply(h.requests[1], gthTable);
+  await gth;
+  reply(h.requests[0], currentTable);
+  await gts;
+  assert.strictEqual(h.api.names()[0], 'gth only');
+  assert.strictEqual(JSON.parse(h.storage.get('gts_crp_table_cache_2_GTH')).crimes[0].name, 'GTH Only');
+}
+
+async function failuresKeepCachedOrEmbeddedDataAndWarn() {
+  for (const failure of ['onerror', 'ontimeout', 'onabort', 'invalid']) {
+    const h = harness();
+    const pending = h.api.loadTable();
+    if (failure === 'invalid') reply(h.requests[0], { crimes: [{ name: 'Broken' }] });
+    else h.requests[0][failure]();
+    await pending;
+    assert(h.api.names().includes('best of the lot'));
+    assert.strictEqual(h.warnings.length, 1);
+    assert.deepStrictEqual(JSON.parse(h.storage.get('gts_crp_table_cache_2_GTS')), oldTable);
+  }
+  const h = harness();
+  h.storage.clear();
+  const pending = h.api.loadTable();
+  h.requests[0].onerror();
+  await pending;
+  assert(newNames.every(name => h.api.names().includes(name.toLowerCase())), 'offline copy should include current crimes');
+}
+
+async function customUrlsHaveSeparateCaches() {
+  const h = harness();
+  h.api.setTableProfile('custom');
+  h.storage.set('gts_crp_custom_table_url', 'https://example.test/one.json');
+  const firstKey = h.api.tableCacheKey();
+  const first = h.api.loadTable();
+  h.storage.set('gts_crp_custom_table_url', 'https://example.test/two.json');
+  const secondKey = h.api.tableCacheKey();
+  assert.notStrictEqual(firstKey, secondKey);
+  const second = h.api.loadTable();
+  reply(h.requests[1], { crimes: [currentTable.crimes[0]] });
+  await second;
+  reply(h.requests[0], currentTable);
+  await first;
+  assert.strictEqual(h.api.names().length, 1);
+  assert.strictEqual(JSON.parse(h.storage.get(firstKey)).crimes.length, currentTable.crimes.length);
+}
+
+async function openPagesRefreshHourlyWithoutPollingOtherTabs() {
+  const h = harness(true);
+  reply(h.requests[0], currentTable);
+  await h.api.loadTable(); // Joins the initial in-flight refresh.
+  assert.strictEqual(h.intervals.length, 1);
+  assert.strictEqual(h.intervals[0].delay, 60 * 60 * 1000);
+  h.intervals[0].callback();
+  assert.strictEqual(h.requests.length, 1);
+  h.context.location.hash = '#/tab=crimes';
+  h.intervals[0].callback();
+  assert.strictEqual(h.requests.length, 2);
+}
+
+(async () => {
+  const tests = [
+    newJsonCrimesAreHighlightedDespiteAnOldCache,
+    futureCrimeNamesNeedNoScriptChangesAndRequestsAreDeduplicated,
+    oldProfileResponsesCannotReplaceTheSelectedTable,
+    failuresKeepCachedOrEmbeddedDataAndWarn,
+    customUrlsHaveSeparateCaches,
+    openPagesRefreshHourlyWithoutPollingOtherTabs
+  ];
+  for (const test of tests) {
+    await test();
+    console.log(`PASS ${test.name}`);
+  }
+  console.log(`${tests.length} tests passed`);
+})().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});

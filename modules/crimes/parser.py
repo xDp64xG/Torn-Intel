@@ -78,6 +78,7 @@ class CrimeParser:
                         "crime_name": crime_name,
                         "status": status,
                         "difficulty": difficulty,
+                        "ready_at": int(crime["ready_at"]) if crime.get("ready_at") is not None else None,
                         "slot_position": position,
                         "user_id": user_id,
                         "user_name": (

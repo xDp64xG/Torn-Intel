@@ -64,10 +64,17 @@ def crime_paid_at(crime):
 
 
 def needs_payout(crime):
-    """Successful crimes with a cash reward should eventually be paid out."""
+    """Successful crimes with cash or item rewards should eventually be paid out."""
     if str(crime.get("status") or "").lower() != "successful" or not crime.get("executed_at"):
         return False
-    return int((crime.get("rewards") or {}).get("money") or 0) > 0
+    return int((crime.get("rewards") or {}).get("money") or 0) > 0 or crime_item_count(crime) > 0
+
+
+def crime_item_count(crime):
+    return sum(
+        max(0, int(item.get("quantity") or 0))
+        for item in (crime.get("rewards") or {}).get("items") or []
+    )
 
 
 def normalize_members(payload):

@@ -1,4 +1,5 @@
 import asyncio
+import sqlite3
 from pathlib import Path
 import sys
 from types import SimpleNamespace
@@ -17,13 +18,13 @@ from services.oc_watchers import DAY, crime_participants, needs_payout
 NOW = 1_800_000_000
 
 
-def crime(crime_id, executed_at, users=(1,), money=1_000_000, paid_at=None, status="Successful"):
+def crime(crime_id, executed_at, users=(1,), money=1_000_000, paid_at=None, status="Successful", items=None):
     payout = {"type": "balance", "percentage": 100, "paid_by": 9, "paid_at": paid_at} if paid_at else None
     return {
         "id": crime_id, "name": "Pet Project", "difficulty": 3, "status": status,
         "executed_at": executed_at,
         "slots": [{"position": "Muscle", "user": {"id": user_id}} for user_id in users] + [{"user": None}],
-        "rewards": {"money": money, "items": [], "respect": 5, "payout": payout} if status == "Successful" else None,
+        "rewards": {"money": money, "items": items or [], "respect": 5, "payout": payout} if status == "Successful" else None,
     }
 
 
@@ -57,6 +58,40 @@ def test_payout_helpers():
     assert needs_payout(crime(1, NOW))
     assert not needs_payout(crime(1, NOW, money=0))
     assert not needs_payout(crime(1, NOW, status="Failure"))
+
+
+def test_item_reward_payout_eligibility():
+    items = [{"id": 742, "quantity": 2}, {"id": 743, "quantity": 1}]
+    assert needs_payout(crime(1, NOW, money=0, items=items))
+    assert not needs_payout(crime(1, NOW, money=0, items=[{"id": 742, "quantity": 0}]))
+    assert not needs_payout(crime(1, None, money=0, items=items))
+    assert not needs_payout(crime(1, NOW, money=0, items=items, status="Failure"))
+
+
+def test_existing_payout_database_migrates_without_losing_delivery_state(tmp_path):
+    database_path = tmp_path / "legacy-oc.db"
+    with sqlite3.connect(database_path) as conn:
+        conn.execute("""
+            CREATE TABLE discord_oc_payouts (
+                faction_tag TEXT NOT NULL, crime_id INTEGER NOT NULL,
+                crime_name TEXT NOT NULL, difficulty INTEGER NOT NULL DEFAULT 0,
+                executed_at INTEGER NOT NULL, money INTEGER NOT NULL DEFAULT 0,
+                paid_at INTEGER, dismissed INTEGER NOT NULL DEFAULT 0,
+                last_reminded_at INTEGER, PRIMARY KEY (faction_tag, crime_id)
+            )
+        """)
+        conn.execute(
+            "INSERT INTO discord_oc_payouts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            ("GTS", 1, "Pet Project", 3, NOW - 25 * 3600, 1_000_000, None, 0, NOW),
+        )
+    repository = OcWatchRepository(database_path)
+    repository.record_crimes("GTS", [
+        crime(2, NOW - 25 * 3600, money=0, items=[{"id": 742, "quantity": 2}]),
+    ])
+    rows = OcWatchRepository(database_path).overdue_payouts("GTS", NOW, 24)
+    assert [(row["crime_id"], row["item_count"], row["last_reminded_at"]) for row in rows] == [
+        (1, 0, NOW), (2, 2, None),
+    ]
 
 
 def test_overdue_payouts_respect_threshold_and_payment(repository):
@@ -135,14 +170,22 @@ def test_oc_alert_command_registers(oc_watchers):
         "oc_payout", "oc_inactive", "oc_items", "oc_cpr",
     ]
     assert oc_watchers.bot.tree.get_command("ti_oc_cpr_rule") is not None
+    assert "post" in [choice.value for choice in command.get_parameter("action").choices]
 
 
-def test_poll_sends_payout_reminder_once_per_interval(oc_watchers, faction):
+@pytest.mark.parametrize(("money", "items", "reward_text"), [
+    (1_000_000, [], "$1,000,000"),
+    (0, [{"id": 742, "quantity": 2}, {"id": 743, "quantity": 1}], "3 item(s)"),
+    (1_000_000, [{"id": 742, "quantity": 2}], "$1,000,000 + 2 item(s)"),
+])
+def test_poll_sends_payout_reminder_once_per_interval(oc_watchers, faction, money, items, reward_text):
     watcher = oc_watchers
     watcher.set("oc_payout", "GTS", "enabled", "1")
     watcher.set("oc_payout", "GTS", "channel_id", 555)
     watcher.set("oc_payout", "GTS", "role_id", 777)
-    watcher.gateway.faction_crimes_v2.return_value = {"crimes": [crime(1, NOW - 25 * 3600)]}
+    watcher.gateway.faction_crimes_v2.return_value = {
+        "crimes": [crime(1, NOW - 25 * 3600, money=money, items=items)],
+    }
     channel = channel_mock()
     watcher.channel = AsyncMock(return_value=channel)
 
@@ -153,6 +196,9 @@ def test_poll_sends_payout_reminder_once_per_interval(oc_watchers, faction):
     assert channel.send.call_count == 1
     assert channel.send.call_args.kwargs["content"] == "<@&777>"
     assert "Pet Project" in channel.send.call_args.kwargs["embed"].description
+    assert reward_text in channel.send.call_args.kwargs["embed"].description
+    if not money:
+        assert "$0" not in channel.send.call_args.kwargs["embed"].description
 
     asyncio.run(watcher.poll(faction, now=NOW + 3600))
     assert channel.send.call_count == 1
@@ -160,7 +206,7 @@ def test_poll_sends_payout_reminder_once_per_interval(oc_watchers, faction):
     assert channel.send.call_count == 2
 
     watcher.gateway.faction_crimes_v2.return_value = {
-        "crimes": [crime(1, NOW - 25 * 3600, paid_at=NOW + 25 * 3600)],
+        "crimes": [crime(1, NOW - 25 * 3600, money=money, items=items, paid_at=NOW + 25 * 3600)],
     }
     asyncio.run(watcher.poll(faction, now=NOW + 49 * 3600))
     assert channel.send.call_count == 2
@@ -252,6 +298,38 @@ def enable_daily(watcher, kind):
     watcher.set(kind, "GTS", "enabled", 1)
     watcher.set(kind, "GTS", "channel_id", 555)
     watcher.set(kind, "GTS", "hour", 0)
+
+
+@pytest.mark.parametrize("ready_at", [NOW + 3600, NOW - 3600, None])
+def test_missing_item_reminder_includes_planned_time_from_api(oc_watchers, faction, ready_at):
+    watcher = oc_watchers
+    enable_daily(watcher, "oc_items")
+    watcher.gateway.faction_basic_crimes_members_v2.return_value = {
+        "members": [{"id": 1, "name": "Member1"}],
+        "crimes": [{
+            "id": 321, "name": "Best of the Lot", "difficulty": 2,
+            "status": "Planning" if ready_at else "Recruiting", "ready_at": ready_at,
+            "slots": [{
+                "position": "Muscle", "user": {"id": 1},
+                "item_requirement": {"id": 742, "is_available": False},
+            }],
+        }],
+    }
+    watcher.gateway.torn_items.return_value = {"items": {"742": {"name": "Molotov Cocktail"}}}
+    watcher.gateway.faction_inventory.return_value = {"inventory": [], "inventory_timestamp": NOW}
+    channel = channel_mock()
+    watcher.channel = AsyncMock(return_value=channel)
+
+    asyncio.run(watcher.poll(faction, now=NOW))
+
+    channel.send.assert_awaited_once()
+    content = channel.send.call_args.kwargs["content"]
+    assert "Molotov Cocktail" in content and "#321 / Muscle" in content
+    if ready_at:
+        assert f"Planned start: <t:{ready_at}:F> (<t:{ready_at}:R>)." in content
+    else:
+        assert "Planned start: not scheduled yet." in content
+        assert "<t:None:" not in content and "<t:0:" not in content
 
 
 def test_item_and_cpr_alerts_share_snapshot_and_daily_limits_survive_restart(oc_watchers, faction):
@@ -427,3 +505,139 @@ def test_configure_member_mentions_is_saved_per_feature(oc_watchers):
     asyncio.run(watcher.configure(request, "oc_cpr", "GTS", "on", channel, mention_members=True))
     assert watcher.number("oc_cpr", "GTS", "mention_members") == 1
     assert watcher.number("oc_items", "GTS", "mention_members") == 0
+
+
+def post_request():
+    return SimpleNamespace(
+        guild=SimpleNamespace(id=444, me=Mock()),
+        response=SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock()),
+        followup=SimpleNamespace(send=AsyncMock()),
+    )
+
+
+def post_channel():
+    channel = channel_mock()
+    channel.mention = "<#555>"
+    channel.permissions_for = lambda _: SimpleNamespace(
+        view_channel=True, send_messages=True, embed_links=True,
+    )
+    return channel
+
+
+@pytest.mark.parametrize("kind", ["oc_items", "oc_cpr"])
+def test_force_post_repeats_today_and_counts_as_daily_report(oc_watchers, faction, monkeypatch, kind):
+    from datetime import datetime, timezone
+
+    watcher = oc_watchers
+    monkeypatch.setattr("services.discord_oc_watchers.time.time", lambda: NOW)
+    enable_daily(watcher, kind)
+    watcher.set(kind, "GTS", "hour", 23)
+    slots = [active_slot()]
+    watcher.crimes.fetch_snapshot = Mock(return_value={"ok": True, "active_slots": slots})
+    watcher.gateway.faction_inventory.return_value = {"inventory": [], "inventory_timestamp": NOW}
+    channel = post_channel()
+    watcher.channel = AsyncMock(return_value=channel)
+    asyncio.run(watcher.send_requirement_digest(kind, faction, slots, NOW))
+    channel.send.reset_mock()
+    request = post_request()
+
+    asyncio.run(watcher.configure(request, kind, "GTS", "post", None))
+
+    request.response.defer.assert_awaited_once_with(ephemeral=True)
+    channel.send.assert_awaited_once()
+    mentions = channel.send.call_args.kwargs["allowed_mentions"].users
+    assert [user.id for user in mentions] == ([9001] if kind == "oc_items" else [])
+    assert "Posted" in request.followup.send.call_args.args[0]
+    scheduled_time = int(datetime.fromtimestamp(NOW, timezone.utc).replace(
+        hour=23, minute=0, second=0,
+    ).timestamp())
+    assert not watcher.daily_due(kind, "GTS", scheduled_time)
+    asyncio.run(watcher.send_requirement_digest(kind, faction, slots, NOW))
+    assert channel.send.call_count == 1
+
+
+def test_force_post_works_while_disabled_and_reports_no_issues(oc_watchers, faction, monkeypatch):
+    watcher = oc_watchers
+    monkeypatch.setattr("services.discord_oc_watchers.time.time", lambda: NOW)
+    watcher.set("oc_items", "GTS", "channel_id", 555)
+    watcher.crimes.fetch_snapshot = Mock(return_value={
+        "ok": True, "active_slots": [active_slot(item_is_available=1)],
+    })
+    channel = post_channel()
+    watcher.channel = AsyncMock(return_value=channel)
+    request = post_request()
+
+    asyncio.run(watcher.configure(request, "oc_items", "GTS", "post", None))
+
+    channel.send.assert_not_awaited()
+    assert "No current" in request.followup.send.call_args.args[0]
+    assert not watcher.enabled("oc_items", "GTS")
+    assert watcher.get("oc_items", "GTS", "last_sent") is not None
+
+
+def test_force_post_uses_one_off_channel_without_enabling_or_reconfiguring(oc_watchers):
+    watcher = oc_watchers
+    watcher.set("oc_items", "GTS", "channel_id", 111)
+    watcher.set("oc_items", "GTS", "mention_members", 0)
+    watcher.crimes.fetch_snapshot = Mock(return_value={"ok": True, "active_slots": [active_slot()]})
+    watcher.gateway.faction_inventory.return_value = {"inventory": [], "inventory_timestamp": NOW}
+    channel = post_channel()
+    request = post_request()
+
+    asyncio.run(watcher.configure(request, "oc_items", "GTS", "post", channel))
+
+    channel.send.assert_awaited_once()
+    assert not channel.send.call_args.kwargs["allowed_mentions"].users
+    assert watcher.get("oc_items", "GTS", "channel_id") == "111"
+    assert not watcher.enabled("oc_items", "GTS")
+
+
+@pytest.mark.parametrize("failure", [
+    "permission", "wrong_guild", "missing_channel", "bot_permissions", "unsupported", "snapshot", "send",
+])
+def test_force_post_rejects_invalid_requests_and_surfaces_failures(oc_watchers, monkeypatch, failure):
+    watcher = oc_watchers
+    monkeypatch.setattr("services.discord_oc_watchers.time.time", lambda: NOW)
+    watcher.set("oc_items", "GTS", "channel_id", 555)
+    watcher.crimes.fetch_snapshot = Mock(return_value={"ok": True, "active_slots": [active_slot()]})
+    watcher.gateway.faction_inventory.return_value = {"inventory": [], "inventory_timestamp": NOW}
+    request = post_request()
+    channel = post_channel()
+    kind = "oc_items"
+    if failure == "permission":
+        watcher.can_manage = lambda _: False
+    elif failure == "wrong_guild":
+        channel.guild.id = 999
+    elif failure == "missing_channel":
+        watcher.set(kind, "GTS", "channel_id", "")
+    elif failure == "bot_permissions":
+        channel.permissions_for = lambda _: SimpleNamespace(
+            view_channel=True, send_messages=False, embed_links=True,
+        )
+    elif failure == "unsupported":
+        kind = "oc_payout"
+    elif failure == "snapshot":
+        watcher.crimes.fetch_snapshot.return_value = {"ok": False, "error": "API unavailable"}
+    else:
+        channel.send.side_effect = RuntimeError("Discord unavailable")
+    watcher.channel = AsyncMock(return_value=channel)
+
+    asyncio.run(watcher.configure(request, kind, "GTS", "post", None))
+
+    assert watcher.get(kind, "GTS", "last_sent") is None
+    assert not watcher.repository.reminded_members("GTS", kind, "2027-01-15")
+    if failure in ("snapshot", "send"):
+        assert "Could not post" in request.followup.send.call_args.args[0]
+        watcher.logger.warning.assert_called_once()
+    else:
+        watcher.crimes.fetch_snapshot.assert_not_called()
+        channel.send.assert_not_awaited()
+        expected = {
+            "permission": "Manage Channels",
+            "wrong_guild": "different server",
+            "missing_channel": "Choose an alert channel",
+            "bot_permissions": "The bot needs",
+            "unsupported": "Post applies to",
+        }[failure]
+        response = request.followup.send if request.followup.send.called else request.response.send_message
+        assert expected in response.call_args.args[0]

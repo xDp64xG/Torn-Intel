@@ -6,7 +6,7 @@ import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
 
-from services.oc_watchers import DAY, crime_paid_at, last_crime_times, needs_payout
+from services.oc_watchers import DAY, crime_item_count, crime_paid_at, last_crime_times, needs_payout
 
 
 class OcWatchRepository:
@@ -21,6 +21,7 @@ class OcWatchRepository:
                     difficulty INTEGER NOT NULL DEFAULT 0,
                     executed_at INTEGER NOT NULL,
                     money INTEGER NOT NULL DEFAULT 0,
+                    item_count INTEGER NOT NULL DEFAULT 0,
                     paid_at INTEGER,
                     dismissed INTEGER NOT NULL DEFAULT 0,
                     last_reminded_at INTEGER,
@@ -50,6 +51,9 @@ class OcWatchRepository:
                     PRIMARY KEY (faction_tag, crime_name, position)
                 );
             """)
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(discord_oc_payouts)")}
+            if "item_count" not in columns:
+                conn.execute("ALTER TABLE discord_oc_payouts ADD COLUMN item_count INTEGER NOT NULL DEFAULT 0")
 
     @contextmanager
     def connect(self):
@@ -72,16 +76,17 @@ class OcWatchRepository:
                 conn.execute(
                     """
                     INSERT INTO discord_oc_payouts
-                        (faction_tag, crime_id, crime_name, difficulty, executed_at, money, paid_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                        (faction_tag, crime_id, crime_name, difficulty, executed_at, money, item_count, paid_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(faction_tag, crime_id) DO UPDATE SET
                         paid_at = COALESCE(excluded.paid_at, discord_oc_payouts.paid_at),
-                        money = excluded.money
+                        money = excluded.money,
+                        item_count = excluded.item_count
                     """,
                     (
                         tag, int(crime["id"]), str(crime.get("name") or "Unknown crime"),
                         int(crime.get("difficulty") or 0), int(crime["executed_at"]),
-                        int((crime.get("rewards") or {}).get("money") or 0), paid_at,
+                        int((crime.get("rewards") or {}).get("money") or 0), crime_item_count(crime), paid_at,
                     ),
                 )
 

@@ -80,3 +80,5 @@ data/*.pid
 !/tests/unit/test_api_cache.py
 !/tests/unit/test_oc_watchers.py
 !/tests/unit/test_crime_service.py
+!/tests/unit/test_oc_crp_fit.js
+!/tests/unit/test_oc_crp_fit_dom.html

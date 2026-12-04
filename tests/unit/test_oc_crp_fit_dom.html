@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>OC CRP Fit DOM regression</title>
+  <style>
+    .contentLayer___test { margin: 20px; padding: 12px; border: 1px solid #999; }
+    [data-fixture-row] { display: flex; gap: 12px; }
+    [data-fixture-slot] { min-width: 130px; min-height: 80px; padding: 4px; }
+  </style>
+</head>
+<body>
+  <pre id="test-results">Running...</pre>
+  <div id="faction-crimes-root"></div>
+  <script>
+    'use strict';
+    Object.defineProperty(navigator, 'userAgent', { configurable: true, value: 'OC regression desktop' });
+    Object.defineProperty(navigator, 'maxTouchPoints', { configurable: true, value: 0 });
+    const cards = [
+      { name: 'Earn Your Stripes', tier: 4, roles: ['Muscle', 'Cat Burglar', 'Hunter', 'Picklock'], cpr: [83, 80, 85, 75] },
+      { name: 'Disorderly Conduct', tier: 2, roles: ['Arsonist', 'Looter', 'Muscle', 'Vandal'] },
+      { name: 'Best of the Lot', tier: 2, roles: ['Muscle'], open: true }
+    ];
+    document.getElementById('faction-crimes-root').innerHTML = cards.map(crime => `
+      <div class="contentLayer___test">
+        <div class="scenario___test">
+          <div class="wrapper___test">
+            <div class="panel___test">
+              <p class="panelTitle___test">${crime.name}</p>
+              <div><span class="levelValue___test">${crime.tier}</span><span>/10</span></div>
+            </div>
+            <p class="description___test"><span>A vehicle with a</span><span> driver</span><span> is provided.</span></p>
+          </div>
+        </div>
+        <div data-fixture-row class="wrapper___test">${crime.roles.map((role, index) => `
+          <div data-fixture-slot class="wrapper___test ${crime.open ? 'waitingJoin___test' : 'successGreen___test'}">
+            <button class="slotHeader___test" type="button">
+              <span class="title___test">${role}</span>
+              <div class="successChance___test">${crime.cpr ? crime.cpr[index] : 80 + index}</div>
+            </button>
+            <div class="slotBody___test">
+              ${crime.open ? 'Join' : `
+                <div class="badge___test">
+                  <img src="data:," alt="Member ${index + 1}">
+                  <span class="honor-text">Member ${index + 1}</span>
+                </div>
+                <div class="slotMenu___test"><a href="/profiles.php?XID=${1000 + index}">View Profile</a></div>
+              `}
+            </div>
+          </div>
+        `).join('')}</div>
+      </div>
+    `).join('');
+    window.GM_getValue = (_key, fallback) => fallback;
+    window.GM_setValue = () => {};
+    window.GM_registerMenuCommand = () => {};
+    window.GM_xmlhttpRequest = options => queueMicrotask(() => options.onerror());
+    window.GM_addStyle = css => {
+      const style = document.createElement('style');
+      style.textContent = css;
+      document.head.appendChild(style);
+    };
+  </script>
+  <script src="/scripts/tampermonkey/Torn%20OC%20CRP%20Fit.user.js"></script>
+  <script>
+    'use strict';
+    const checks = [];
+    function checkHighlights(client) {
+      const boxes = Array.from(document.querySelectorAll('#crp-overlay .crp-box'));
+      const slots = Array.from(document.querySelectorAll('[data-fixture-slot]'));
+      checks.push({
+        client,
+        passed: boxes.length === slots.length && boxes.every(box =>
+          box.classList.contains('crp-best') || box.classList.contains('crp-ok')
+        ) && slots.every(slot => {
+          const rect = slot.getBoundingClientRect();
+          return boxes.some(box =>
+            Math.abs(parseFloat(box.style.top) - (rect.top + scrollY)) < 1 &&
+            Math.abs(parseFloat(box.style.left) - (rect.left + scrollX)) < 1 &&
+            Math.abs(parseFloat(box.style.width) - rect.width) < 1 &&
+            Math.abs(parseFloat(box.style.height) - rect.height) < 1
+          );
+        }),
+        expected: slots.length,
+        highlighted: boxes.length
+      });
+    }
+    setTimeout(() => {
+      checkHighlights('desktop');
+      Object.defineProperty(navigator, 'userAgent', { configurable: true, value: 'Torn PDA Mobile' });
+      window.dispatchEvent(new Event('hashchange'));
+      setTimeout(() => {
+        checkHighlights('mobile');
+        const passed = checks.every(check => check.passed);
+        document.getElementById('test-results').textContent =
+          `${passed ? 'PASS' : 'FAIL'}\n${JSON.stringify(checks, null, 2)}`;
+        document.title = `${passed ? 'PASS' : 'FAIL'} OC CRP Fit DOM regression`;
+      }, 1500);
+    }, 100);
+  </script>
+</body>
+</html>
