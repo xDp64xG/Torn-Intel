@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import logging
 import time
 from collections import Counter
@@ -12,9 +13,9 @@ import discord
 from discord import app_commands
 
 from repositories.oc_watch_repository import OcWatchRepository
-from modules.crimes.requirements import crp_table_path, load_crp_table
 from services.crime_service import CrimeService
 from services.faction_alerts import normalize_faction_inventory
+from services.oc_cpr_tables import format_table, selected_table, source_label
 from services.oc_watchers import (
     DAY, INVENTORY_CATEGORIES, as_list, cpr_issues, format_duration,
     missing_item_slots, normalize_members,
@@ -63,6 +64,9 @@ class DiscordOcWatchers:
 
     def enabled(self, kind, tag):
         return self.get(kind, tag, "enabled") == "1"
+
+    def cpr_source(self, tag):
+        return self.get("oc_cpr", tag, "table_source", "default")
 
     def wake(self, tag):
         event = self.wakeups.get(tag)
@@ -221,9 +225,9 @@ class DiscordOcWatchers:
             title = "OC missing-item reminder"
             note = "Armoury stock is cached for 12h; on-loan items are not available stock."
         else:
-            # Reload each digest so edited repository tables take effect without restarting.
-            table = load_crp_table(crp_table_path(tag))
-            rows = cpr_issues(slots, table, self.repository.cpr_overrides(tag))
+            table = await selected_table(tag, self.cpr_source(tag))
+            overrides = self.repository.cpr_overrides(tag)
+            rows = cpr_issues(slots, table, overrides)
             lines = []
             for row in rows:
                 if int(row["user_id"]) in sent:
@@ -239,7 +243,10 @@ class DiscordOcWatchers:
                     f"**{row['checkpoint_pass_rate']}%** CPR; {requirement}."
                 )))
             title = "OC CPR officer report"
-            note = "Assigned recruiting/planning roles only. Unknown rules are flagged, not guessed."
+            note = (
+                "Assigned recruiting/planning roles only. Unknown rules are flagged, not guessed. "
+                f"Table: {source_label(tag, self.cpr_source(tag))}; see attached rules."
+            )
         grouped = {}
         if lines:
             if channel is None:
@@ -255,7 +262,16 @@ class DiscordOcWatchers:
             header = f"**[{tag}] {title}**\n{note}\n<{CRIMES_URL}>"
             content, members, mentions = header, [], []
 
+            table_attached = False
+
             async def send_chunk():
+                nonlocal table_attached
+                kwargs = {}
+                if kind == "oc_cpr" and not table_attached:
+                    kwargs["file"] = discord.File(
+                        io.BytesIO(format_table(tag, table, overrides).encode("utf-8")),
+                        filename="oc_cpr_rules.txt",
+                    )
                 await channel.send(
                     content=content,
                     allowed_mentions=discord.AllowedMentions(
@@ -263,7 +279,9 @@ class DiscordOcWatchers:
                         users=[discord.Object(id=int(user_id)) for user_id in mentions],
                     ),
                     suppress_embeds=True,
+                    **kwargs,
                 )
+                table_attached = True
                 self.repository.mark_daily_sent(tag, kind, members, stamp)
 
             for user_id, group in grouped.items():
@@ -458,6 +476,74 @@ class DiscordOcWatchers:
         ):
             await self.configure_cpr_rule(interaction, faction, action, crime, position, minimum)
 
+        @self.bot.tree.command(name="ti_oc_cpr_table", description="Choose or view a faction's CPR report table")
+        @app_commands.default_permissions(manage_channels=True)
+        @app_commands.choices(
+            faction=faction_choices,
+            action=[
+                app_commands.Choice(name=name, value=value) for name, value in (
+                    ("View table", "view"), ("Faction default", "default"),
+                    ("Standard table", "standard"), ("GTH table", "gth"), ("Custom JSON URL", "url"),
+                )
+            ],
+        )
+        @app_commands.describe(
+            faction="Faction whose CPR report table to configure",
+            action="View or select the report's table",
+            url="Public HTTPS URL to a JSON table, required for Custom JSON URL",
+        )
+        async def ti_oc_cpr_table(
+            interaction: discord.Interaction,
+            faction: str,
+            action: str = "view",
+            url: str | None = None,
+        ):
+            await self.configure_cpr_table(interaction, faction, action, url)
+
+    async def configure_cpr_table(self, interaction, tag, action, url):
+        if interaction.guild is None or not self.can_manage(interaction):
+            await interaction.response.send_message("Run this in a server with Manage Channels permission.", ephemeral=True)
+            return
+        faction = self.settings.get_faction(tag)
+        if faction is None or not faction.faction_id:
+            await interaction.response.send_message("Choose a configured faction with a Torn faction ID.", ephemeral=True)
+            return
+        tag = faction.tag
+        if action not in ("view", "default", "standard", "gth", "url") or (action == "url") != bool(url):
+            await interaction.response.send_message(
+                "Choose a table action; supply a URL only for Custom JSON URL.", ephemeral=True,
+            )
+            return
+        source = url.strip() if action == "url" else self.cpr_source(tag) if action == "view" else action
+        if action == "url" and not source.startswith("https://"):
+            await interaction.response.send_message("The table URL must use HTTPS.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        try:
+            table = await selected_table(tag, source)
+        except (OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:
+            self.logger.warning(f"[{tag}] Could not load CPR table: {type(exc).__name__}: {exc}")
+            await interaction.followup.send(
+                f"Could not load the CPR table: {self.safe_text(exc)}",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none(),
+            )
+            return
+        if action == "view":
+            content = format_table(tag, table, self.repository.cpr_overrides(tag))
+            await interaction.followup.send(
+                f"[{tag}] CPR rules: {source_label(tag, source)}",
+                file=discord.File(io.BytesIO(content.encode("utf-8")), filename="oc_cpr_rules.txt"),
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none(),
+            )
+        else:
+            self.set("oc_cpr", tag, "table_source", source)
+            self.wake(tag)
+            await interaction.followup.send(
+                f"[{tag}] CPR table saved: {source_label(tag, source)}. "
+                "It applies to the next report; existing overrides still apply.",
+                ephemeral=True, allowed_mentions=discord.AllowedMentions.none(),
+            )
+
     async def configure_cpr_rule(self, interaction, tag, action, crime, position, minimum):
         faction = self.settings.get_faction(tag)
         if interaction.guild is None or not self.can_manage(interaction):
@@ -469,13 +555,14 @@ class DiscordOcWatchers:
         tag = faction.tag
         if action == "list":
             rows = self.repository.cpr_overrides(tag)
-            text = f"[{tag}] Base rules: {crp_table_path(tag).name}\n"
+            text = f"[{tag}] Base rules: {source_label(tag, self.cpr_source(tag))}\n"
             if crime and crime.strip():
+                await interaction.response.defer(ephemeral=True)
                 try:
-                    table = load_crp_table(crp_table_path(tag))
-                except (OSError, ValueError, KeyError, TypeError) as exc:
+                    table = await selected_table(tag, self.cpr_source(tag))
+                except (OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:
                     self.logger.warning(f"[{tag}] Could not load CPR table: {type(exc).__name__}: {exc}")
-                    await interaction.response.send_message(
+                    await interaction.followup.send(
                         f"Could not load this faction's CPR table ({type(exc).__name__}); check the bot logs.",
                         ephemeral=True,
                     )
@@ -493,6 +580,11 @@ class DiscordOcWatchers:
                 for row in rows
             ) or "None."
             text += "\nThese overrides affect Discord alerts only; CLI reports retain their existing rules."
+            if crime and crime.strip():
+                await interaction.followup.send(
+                    text[:1900], ephemeral=True, allowed_mentions=discord.AllowedMentions.none(),
+                )
+                return
         elif action in ("set", "remove") and crime and crime.strip() and (position is None or position.strip()):
             if action == "set":
                 if minimum is None or not 0 <= minimum <= 100:
@@ -541,7 +633,7 @@ class DiscordOcWatchers:
             if kind == "oc_items":
                 text += "\nArmoury inventory cache: 12h; missing-item reminders also post when stock is zero/unknown."
             else:
-                text += f"\nRules: {crp_table_path(tag).name}"
+                text += f"\nRules: {source_label(tag, self.cpr_source(tag))} (/ti_oc_cpr_table)"
                 text += f"\nCustom alert overrides: {len(self.repository.cpr_overrides(tag))} (/ti_oc_cpr_rule)"
             text += f"\nLast daily check: {self.get(kind, tag, 'last_sent', 'never')}"
         return text[:1900]
@@ -614,6 +706,11 @@ class DiscordOcWatchers:
         if not (permissions.view_channel and permissions.send_messages and permissions.embed_links):
             await interaction.followup.send(
                 "The bot needs View Channel, Send Messages, and Embed Links in the alert channel.", ephemeral=True,
+            )
+            return
+        if kind == "oc_cpr" and not permissions.attach_files:
+            await interaction.followup.send(
+                "The bot needs Attach Files in the alert channel to send the CPR table.", ephemeral=True,
             )
             return
         if action == "post":

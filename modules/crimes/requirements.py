@@ -14,6 +14,10 @@ def crp_table_path(faction_tag=None):
 def load_crp_table(path):
     with path.open(encoding="utf-8") as handle:
         payload = json.load(handle)
+    return parse_crp_table(payload)
+
+
+def parse_crp_table(payload):
     table = {}
     for crime in payload["crimes"]:
         positions = {}

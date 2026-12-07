@@ -148,6 +148,7 @@ Discord commands:
 - Slash: `/ti_chain_saver` enable or disable per-faction chain warnings, configure timer thresholds, and select a role to mention.
 - Slash: `/ti_oc_alerts` per-faction payout reminders, inactivity pings, missing-item pings, and daily CPR officer reports.
 - Slash: `/ti_oc_cpr_rule` list, set, or remove per-faction crime/role CPR overrides for Discord alerts.
+- Slash: `/ti_oc_cpr_table` view or choose each faction's CPR report table.
 - Slash: `/ti_reaction_role` post a message that grants roles when members react, with multiple emoji → role bindings per message.
 - Prefix: `!ti <command>` to run any CLI command string.
 - Long-running jobs: `!ti_bg`, `!ti_jobs`, `!ti_stop`, `!ti_output` (slash equivalents included).
@@ -497,9 +498,11 @@ features run on the first poll at or after `hour` UTC (default 18).
   member. Reminders still post if stock is zero or cannot be read; inventory
   errors are logged and explicitly shown as **unknown**, never zero.
 - **CPR requirements officer report**: daily report of assigned active roles
-  below their exact table minimum, without member pings by default. GTS and
-  other factions use `data/oc_crp_table.json`; GTH uses
-  `data/oc_crp_table_gth.json`. The numeric role `min_cpr` values are authoritative,
+  below their exact table minimum, without member pings by default. By default,
+  GTS and other factions use `data/oc_crp_table.json`; GTH uses
+  `data/oc_crp_table_gth.json`. Each posted report attaches a readable table
+  and its faction's overrides; the bot needs Attach Files in the report channel.
+  The numeric role `min_cpr` values are authoritative,
   not the tables' prose summaries or the older tier defaults. Numbered roles use
   Torn's `position_info.label`. Unknown crime/role rules are explicitly flagged
   for officer review, not assigned a guessed minimum. Zero minimums are exempt.
@@ -535,11 +538,26 @@ Customize CPR alert minimums without editing the repository tables (Manage
 Channels permission required):
 
 ```
+/ti_oc_cpr_table faction:GTS action:View table
+/ti_oc_cpr_table faction:GTS action:Standard table
+/ti_oc_cpr_table faction:GTH action:GTH table
+/ti_oc_cpr_table faction:GTS action:Custom JSON URL url:https://example.com/table.json
+/ti_oc_cpr_table faction:GTS action:Faction default
 /ti_oc_cpr_rule faction:GTS action:list crime:"Best of the Lot"
 /ti_oc_cpr_rule faction:GTS action:set crime:"Best of the Lot" position:Muscle minimum:60
 /ti_oc_cpr_rule faction:GTS action:set crime:"Best of the Lot" minimum:55
 /ti_oc_cpr_rule faction:GTS action:remove crime:"Best of the Lot" position:Muscle
 ```
+
+Table selection is saved separately per faction and affects Discord CPR reports
+only, not CLI reports. A custom URL must directly serve a publicly accessible
+HTTPS JSON file (no redirects, credentials, or nonstandard ports), using the
+same `crimes`, `name`, `tier`, `roles`, `position`, and integer `min_cpr`
+structure as the bundled files. The maximum file size is 1 MiB. The bot checks
+the table before saving and reloads it for reports; an unavailable or invalid
+table fails the report rather than silently using different rules. Use the
+view action to download the current base table and overrides privately. The URL
+is stored in the bot's settings, so do not include secret credentials in it.
 
 An exact role override wins over a whole-crime override, then the faction table
 applies. Omit `position` to override every role in that crime; `minimum:0` exempts
