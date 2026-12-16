@@ -1424,13 +1424,17 @@ Crimes command output is colorized in terminal for faster scanning (`search`, `o
 
 ### OC CRP Fit userscript
 
-Install or update `scripts/tampermonkey/Torn OC CRP Fit.user.js` (version 1.6.4).
-It loads the selected GTS/GTH/custom JSON on every page load and refreshes it
-hourly while the OC tab is open. Published JSON additions, including new crime
-names and roles, are detected automatically without another userscript update.
-The saved table is shown immediately; request failures keep that copy (or the
-embedded offline table) and emit a browser-console warning. The Tampermonkey
-**Refresh CRP table** menu command checks for changes immediately.
+Install or update `scripts/tampermonkey/Torn OC CRP Fit.user.js` (version 1.7.0).
+On the faction crimes page, choose GTS or GTH in the always-visible table
+selector; the choice is remembered. The tables load from the repository's raw
+GitHub JSON files, and refresh hourly while the OC tab is open. A custom JSON URL
+can also be set using the URL button or Tampermonkey menu (the URL's host must
+be permitted by the userscript manager). New crimes and roles in the selected
+JSON are picked up without a userscript update.
+The last valid table for that source is shown immediately. If loading fails,
+the panel reports the error and uses only that source's saved table, if any;
+otherwise no roles are evaluated. The Tampermonkey **Refresh CRP table** menu
+command retries immediately.
 Card detection uses Torn's actual slot headers, so role words in crime
 descriptions do not hide occupied/planning slots on desktop or mobile.
 

@@ -934,6 +934,38 @@
       ]
     },
     {
+      "name": "Ship Happens",
+      "tier": 8,
+      "success_chance": 0.6794,
+      "roles": [
+        {
+          "position": "Assassin",
+          "weight": 0.2343,
+          "min_cpr": 65
+        },
+        {
+          "position": "Engineer",
+          "weight": 0.0296,
+          "min_cpr": 65
+        },
+        {
+          "position": "Hustler",
+          "weight": 0.2544,
+          "min_cpr": 65
+        },
+        {
+          "position": "Interrogator",
+          "weight": 0.4817,
+          "min_cpr": 70
+        },
+        {
+          "position": "Spy",
+          "weight": 0.2312,
+          "min_cpr": 70
+        }
+      ]
+    },
+    {
       "name": "Ace in the Hole",
       "tier": 9,
       "success_chance": 0.6604,
@@ -1025,12 +1057,12 @@
         {
           "position": "Negotiator",
           "weight": 0.2529,
-          "min_cpr": 70
+          "min_cpr": 68
         },
         {
           "position": "Muscle",
           "weight": 0.1463,
-          "min_cpr": 60
+          "min_cpr": 65
         }
       ]
     },
