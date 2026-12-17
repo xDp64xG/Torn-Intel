@@ -806,7 +806,7 @@
         {
           "position": "Muscle #3",
           "weight": 0.3165,
-          "min_cpr": 70
+          "min_cpr": 65
         },
         {
           "position": "Thief #1",
@@ -816,7 +816,7 @@
         {
           "position": "Thief #2",
           "weight": 0.291,
-          "min_cpr": 70
+          "min_cpr": 65
         }
       ]
     },
