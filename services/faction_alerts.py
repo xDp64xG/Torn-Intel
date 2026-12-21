@@ -133,7 +133,7 @@ def _response_field_paths(payload: dict, prefix: str = "", depth: int = 0) -> li
 
 def validate_faction_key_identity(
     api_key: str,
-    expected_user_id: int,
+    expected_user_id: int | None,
     expected_faction_id: int,
     base_url: str,
     comment: str = "Torn Intel",
@@ -151,7 +151,9 @@ def validate_faction_key_identity(
         )
     except (TypeError, ValueError):
         actual_user_id = 0
-    if actual_user_id != int(expected_user_id):
+    if actual_user_id <= 0:
+        raise ValueError("Torn did not return a valid API-key owner.")
+    if expected_user_id is not None and actual_user_id != int(expected_user_id):
         raise ValueError("That API key does not belong to the specified Torn account.")
 
     faction_response = _torn_request_json(

@@ -84,16 +84,23 @@ Notes:
 - `TORN_DISCORD_ENABLE_MESSAGE_CONTENT_INTENT=0` (default) avoids privileged-intent errors and supports slash commands.
 - Set it to `1` only if you also enable **Message Content Intent** in the Discord Developer Portal and want `!ti` prefix commands.
 - To enable member key submission, generate a Fernet encryption key with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode('ascii'))"` in your project environment and store it as `TORN_USER_API_KEY_ENCRYPTION_KEY` in `.env`. Keep it private and stable across restarts; replacing it makes previously saved member keys unreadable. Members then use `/add` followed by `/ti_add_api_key`. Existing key submission also validates overdose-stat access, so custom keys need those existing permissions as well as user `revives` for chance estimates.
-- To submit keys on behalf of consenting members or add faction-pool keys, set
-  `TORN_DISCORD_GUILD_ID` and use `/ti_manage_api_key` in that server with
-  Manage Server permission. Select a faction, action (`Add member key` or
-  `Add faction pool key`), and the owner's Torn ID, then enter the key in the
-  private modal. Never paste keys into a channel. Torn must confirm the owner
-  and current faction; member keys must also provide overdose-stat access.
+- To submit keys on behalf of consenting members or add faction-pool keys, use
+  `/ti_manage_api_key` in a server where the bot is available. Select a faction
+  and action (`Add member key` or `Add faction pool key`); a Torn user ID is
+  required only for a member key. Enter the key in the private modal, never in
+  a channel. Torn identifies the owner and checks faction membership; member
+  keys must also provide overdose-stat access.
   Keys are encrypted with the same Fernet key. A member's own submitted key
-  takes precedence over an officer-added member key. Remove officer-added keys
-  using the corresponding remove action and owner ID; this does not remove a
-  member's own key or keys configured in `.env`.
+  takes precedence over an officer-added member key. To remove an added pool
+  key, choose its owner from the `pool_owner` suggestions; removing a member
+  key requires their Torn ID. These actions do not remove a member's own key
+  or keys configured in `.env`.
+- Key management no longer requires Manage Server or `TORN_DISCORD_GUILD_ID`.
+  Anyone permitted to use the command in any server with the bot can add,
+  replace, or remove managed keys for all configured factions. Restrict command
+  access through Discord's integration and channel permissions as needed.
+  Restart the bot to sync the updated command; Discord's existing command
+  overrides may still need to be adjusted by a server administrator.
 - Submitting either kind of key or using `/ti_add_api_key` tests the basic,
   armoury, funds, and attack faction-news selections and privately reports
   which access was confirmed. A failed check can also mean an API or network

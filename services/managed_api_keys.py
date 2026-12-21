@@ -60,6 +60,16 @@ class ManagedApiKeyStore:
             )
             return cursor.rowcount > 0
 
+    def list_pool_owners(self, faction_id):
+        with sqlite3.connect(self.database_path) as conn:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute(
+                "SELECT torn_user_id, user_name FROM managed_api_keys "
+                "WHERE kind = 'pool' AND faction_id = ? ORDER BY user_name, torn_user_id",
+                (int(faction_id),),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def list_keys(self, kind, faction_id=None, torn_user_id=None):
         if kind not in ("member", "pool"):
             raise ValueError("Invalid managed API-key type.")
