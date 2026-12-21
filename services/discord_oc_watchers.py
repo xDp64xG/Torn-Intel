@@ -15,7 +15,7 @@ import requests
 from discord import app_commands
 
 from repositories.oc_watch_repository import OcWatchRepository
-from services.crime_service import CrimeService
+from services.crime_service import CrimeService, CrimeSnapshotError, snapshot_failure_message
 from services.faction_alerts import normalize_faction_inventory
 from services.http_client import RateLimitError
 from services.oc_cpr_tables import format_table, selected_table, source_label
@@ -36,6 +36,18 @@ DEFAULTS = {
 }
 
 
+def oc_failure_message(exc):
+    if isinstance(exc, CrimeSnapshotError):
+        return str(exc)
+    if isinstance(exc, RateLimitError):
+        return "Torn rate-limited the faction API keys; try again later."
+    if isinstance(exc, (requests.RequestException, TimeoutError)):
+        return "The Torn API request failed or timed out; try again."
+    if isinstance(exc, sqlite3.Error):
+        return "The OC database could not be updated."
+    return f"The OC operation failed ({type(exc).__name__})."
+
+
 class DiscordOcWatchers:
     def __init__(self, bot, settings, gateway, store, can_manage, logger=None, discord_user_for_torn_id=None, refresh_crimes=None):
         self.bot = bot
@@ -50,6 +62,8 @@ class DiscordOcWatchers:
         self.crimes = CrimeService(gateway, self.logger)
         self.tasks = {}
         self.wakeups = {}
+        self.poll_errors = {}
+        self.feature_errors = {}
         self.register_commands()
 
     @staticmethod
@@ -93,7 +107,9 @@ class DiscordOcWatchers:
             try:
                 if any(self.enabled(kind, faction.tag) for kind in DEFAULTS):
                     await self.poll(faction)
+                    self.poll_errors.pop(faction.tag, None)
             except Exception as exc:
+                self.poll_errors[faction.tag] = oc_failure_message(exc)
                 self.logger.warning(f"[{faction.tag}] OC watcher failed: {type(exc).__name__}: {exc}")
             if self.bot.is_closed():
                 break
@@ -116,7 +132,7 @@ class DiscordOcWatchers:
                 filters="executed_at", from_ts=int(from_ts), sort="DESC",
             )
             if not isinstance(payload, dict) or payload.get("error"):
-                raise RuntimeError(f"Torn crimes request failed: {(payload or {}).get('error')}")
+                raise CrimeSnapshotError(snapshot_failure_message(payload if isinstance(payload, dict) else {}))
             batch = as_list(payload.get("crimes"))
             crimes.extend(batch)
             if len(batch) < 100:
@@ -143,7 +159,7 @@ class DiscordOcWatchers:
         if inactive_on:
             payload = await asyncio.to_thread(self.gateway.faction_members_v2, pool=tag)
             if not isinstance(payload, dict) or payload.get("error"):
-                raise RuntimeError(f"Torn members request failed: {(payload or {}).get('error')}")
+                raise CrimeSnapshotError(snapshot_failure_message(payload if isinstance(payload, dict) else {}))
             members = normalize_members(payload)
             if members:
                 self.repository.sync_participation(tag, members, crimes, now, history_from)
@@ -152,14 +168,17 @@ class DiscordOcWatchers:
         if due:
             snapshot = await asyncio.to_thread(self.crimes.fetch_snapshot, faction=tag)
             if not snapshot.get("ok"):
-                raise RuntimeError(f"Torn OC snapshot failed: {snapshot.get('error', 'incomplete snapshot')}")
+                raise CrimeSnapshotError(snapshot_failure_message(snapshot))
             slots = snapshot["active_slots"]
             for kind in due:
                 # One feature failing must not suppress the other daily report.
                 try:
                     await self.send_requirement_digest(kind, faction, slots, now)
                 except Exception as exc:
+                    self.feature_errors[(tag, kind)] = oc_failure_message(exc)
                     self.logger.warning(f"[{tag}] {kind} daily alert failed: {type(exc).__name__}: {exc}")
+                else:
+                    self.feature_errors.pop((tag, kind), None)
 
     def daily_due(self, kind, tag, now):
         today = datetime.fromtimestamp(now, timezone.utc)
@@ -529,7 +548,8 @@ class DiscordOcWatchers:
                 requests.RequestException, RateLimitError) as exc:
             self.logger.warning(f"[{faction.tag}] Forced crime sync failed: {type(exc).__name__}")
             await interaction.followup.send(
-                "The crime snapshot could not be refreshed and synced; check the bot logs.", ephemeral=True,
+                f"The crime snapshot could not be refreshed and synced. {oc_failure_message(exc)}",
+                ephemeral=True,
             )
             return
         await interaction.followup.send(
@@ -647,6 +667,10 @@ class DiscordOcWatchers:
             f"[{tag}] {kind}: {'on' if self.enabled(kind, tag) else 'off'}\n"
             f"Channel: {f'<#{channel_id}>' if channel_id else 'not configured'}"
         )
+        if tag in self.poll_errors:
+            text += f"\nLast OC poll error: {self.poll_errors[tag]}"
+        if (tag, kind) in self.feature_errors:
+            text += f"\nLast alert error: {self.feature_errors[(tag, kind)]}"
         now = int(time.time())
         if kind == "oc_payout":
             hours = self.number(kind, tag, "hours")
@@ -754,14 +778,15 @@ class DiscordOcWatchers:
             try:
                 snapshot = await asyncio.to_thread(self.crimes.fetch_snapshot, faction=tag)
                 if not snapshot.get("ok"):
-                    raise RuntimeError(f"Torn OC snapshot failed: {snapshot.get('error', 'incomplete snapshot')}")
+                    raise CrimeSnapshotError(snapshot_failure_message(snapshot))
                 count = await self.send_requirement_digest(
                     kind, faction, snapshot["active_slots"], int(time.time()), force=True, channel=target,
                 )
-            except (discord.HTTPException, OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:
-                self.logger.warning(f"[{tag}] {kind} forced alert failed: {type(exc).__name__}: {exc}")
+            except (discord.HTTPException, OSError, RuntimeError, ValueError, KeyError, TypeError,
+                    sqlite3.Error, requests.RequestException, RateLimitError) as exc:
+                self.logger.warning(f"[{tag}] {kind} forced alert failed: {type(exc).__name__}")
                 await interaction.followup.send(
-                    f"Could not post the report ({type(exc).__name__}); check the bot logs. "
+                    f"Could not post the report. {oc_failure_message(exc)} "
                     "Any earlier chunks may already have been delivered.",
                     ephemeral=True,
                 )

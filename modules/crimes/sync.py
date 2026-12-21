@@ -9,6 +9,7 @@ from core.schema import SchemaBuilder
 from models.crime_slot import CrimeSlot, CrimeCprStat, CrimeMember, CrimeSlotHistory, CrimeDelayEvent, CrimeDelayNotification
 from repositories.crime_slot_repository import CrimeSlotRepository
 from modules.crimes.parser import CrimeParser
+from services.crime_service import CrimeSnapshotError, snapshot_failure_message
 
 
 class CrimeSync(BaseSync):
@@ -64,7 +65,7 @@ class CrimeSync(BaseSync):
         snapshot = self.crimes.fetch_snapshot(faction=faction, **({"force": True} if force else {}))
         if not snapshot.get("ok", True) or not snapshot.get("members"):
             if force:
-                raise RuntimeError("The forced crime snapshot was incomplete or unavailable.")
+                raise CrimeSnapshotError(snapshot_failure_message(snapshot))
             self.logger.warning(f"Crimes snapshot sync skipped for {faction or 'default'}: incomplete or invalid snapshot from Torn API")
             return 0
 

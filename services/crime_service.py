@@ -10,6 +10,30 @@ from modules.crimes.parser import CrimeParser
 from services.api_cache import ApiCache, faction_cache_key
 
 
+class CrimeSnapshotError(RuntimeError):
+    """A sanitized, actionable failure to obtain an OC snapshot."""
+
+
+def snapshot_failure_message(snapshot):
+    error = snapshot.get("error")
+    code = snapshot.get("error_code")
+    if code is None and isinstance(error, dict):
+        code = error.get("code")
+    if isinstance(code, int) and not isinstance(code, bool) and 0 <= code <= 999:
+        hint = {
+            2: "The selected faction pool contains an invalid API key.",
+            5: "Torn rate-limited the faction API key.",
+            7: "Check that the key owner belongs to the selected faction.",
+            14: "The faction API key reached its daily read limit.",
+            16: "Check the key's access level and its owner's faction API permissions.",
+            21: "Torn rejected the OC category.",
+        }.get(code, "Check the selected faction and its API key permissions.")
+        return f"Torn API error {code}. {hint}"
+    if snapshot.get("error_kind") == "roster":
+        return "Torn did not return a usable faction member roster."
+    return "Torn returned an invalid or incomplete OC snapshot."
+
+
 class CrimeService:
 
     CRIME_PAGE_SIZE = 100
@@ -58,7 +82,6 @@ class CrimeService:
     def _fetch_snapshot(self, faction=None, *, timestamp=None):
         faction_tag, faction_id = self._resolve_faction_meta(faction)
         response, has_members = self._fetch_crime_response(pool=faction_tag, timestamp=timestamp)
-        item_names = self._get_item_name_map()
 
         if not isinstance(response, dict):
             return {
@@ -77,6 +100,8 @@ class CrimeService:
             return {
                 "ok": False,
                 "error": str(response["error"]),
+                "error_code": response.get("error_code") if response.get("error_code") is not None
+                else (response["error"].get("code") if isinstance(response["error"], dict) else None),
                 "faction_tag": faction_tag,
                 "faction_id": faction_id,
                 "members": [],
@@ -89,6 +114,7 @@ class CrimeService:
         if not members:
             members = self.fetch_roster_members(faction=faction, timestamp=timestamp)
 
+        item_names = self._get_item_name_map()
         member_names = {
             int(member["user_id"]): member["user_name"]
             for member in members
@@ -106,6 +132,7 @@ class CrimeService:
 
         return {
             "ok": bool(members),
+            **({"error_kind": "roster"} if not members else {}),
             "faction_tag": faction_tag,
             "faction_id": faction_id,
             "members": members,
@@ -120,13 +147,13 @@ class CrimeService:
 
         limit = self.CRIME_PAGE_SIZE
         extra = {"timestamp": timestamp} if timestamp is not None else {}
-        response = self.gateway.faction_basic_crimes_members_v2(category="available,completed", limit=limit, pool=pool, **extra)
+        response = self.gateway.faction_basic_crimes_members_v2(category="all", limit=limit, pool=pool, **extra)
         has_members = True
         crimes = self._crime_batch(response)
 
         # Fallback if combined endpoint is unavailable.
         if crimes is None:
-            response = self.gateway.faction_crimes_v2(category="available,completed", limit=limit, pool=pool, **extra)
+            response = self.gateway.faction_crimes_v2(category="all", limit=limit, pool=pool, **extra)
             has_members = False
             crimes = self._crime_batch(response)
             if crimes is None:
@@ -148,7 +175,10 @@ class CrimeService:
             batch = self._crime_batch(payload)
             if batch is None:
                 error = payload.get("error") if isinstance(payload, dict) else None
-                return {"error": f"Available crimes at offset {offset}: {error or 'invalid Torn API payload'}"}, False
+                return {
+                    "error": f"Available crimes at offset {offset}: {error or 'invalid Torn API payload'}",
+                    "error_code": error.get("code") if isinstance(error, dict) else None,
+                }, False
             page_crimes = {int(crime["id"]): crime for crime in batch}
             has_more = self._has_more_crimes(payload, batch)
             if has_more and page_crimes.keys() <= available.keys():
@@ -195,7 +225,7 @@ class CrimeService:
 
         faction_tag, faction_id = self._resolve_faction_meta(faction)
         extra = {"timestamp": timestamp} if timestamp is not None else {}
-        response = self.gateway.faction_basic_crimes_members_v2(category="available,completed", pool=faction_tag, **extra)
+        response = self.gateway.faction_basic_crimes_members_v2(category="all", pool=faction_tag, **extra)
         members = CrimeParser.parse_members(response, faction_id=faction_id, faction_tag=faction_tag)
 
         if members:

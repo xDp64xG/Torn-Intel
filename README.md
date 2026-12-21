@@ -509,6 +509,12 @@ features run on the first poll at or after `hour` UTC (default 18).
   members, CPR and delay state to the database. It supplies Torn's timestamp
   cache-buster; Torn's own caching and API availability still apply. The
   command replies privately and does not post an alert or report.
+- Failed refreshes and forced reports include a safe diagnostic or Torn error
+  code in the private reply. `/ti_oc_alerts action:status` also shows the most
+  recent OC polling or delivery error since the bot started, until it succeeds.
+  Access to faction news does not by itself confirm access to organized crimes:
+  Torn requires a suitable API key and faction API access permissions for the
+  key owner.
 - **Payout reminders**: successful crimes with cash or item rewards that have not been
   paid through Torn's payout system `hours` (default 24) after completion are
   listed in a reminder, repeated every `hours` while unpaid (crimes older than

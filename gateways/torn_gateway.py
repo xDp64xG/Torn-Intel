@@ -315,7 +315,7 @@ class TornGateway:
 
     def faction_crimes_v2(
         self,
-        category="available,completed",
+        category="all",
         offset=0,
         limit=100,
         pool="default",
@@ -329,7 +329,7 @@ class TornGateway:
         Get faction OC 2.0 crimes with slot/item requirement data.
 
         Args:
-            category: Torn crimes category filter, e.g. "available,completed"
+            category: Torn crimes category filter, e.g. "all" or "available"
             filters: timestamp field used by from/to/sort, e.g. "executed_at"
         """
 
@@ -350,7 +350,7 @@ class TornGateway:
     def faction_members_v2(self, pool="default"):
         return self._get_v2("faction", "members", pool=pool, striptags="true")
 
-    def faction_basic_crimes_members_v2(self, category="available,completed", offset=0, limit=100, pool="default", timestamp=None):
+    def faction_basic_crimes_members_v2(self, category="all", offset=0, limit=100, pool="default", timestamp=None):
         """
         Combined v2 payload used by OC tooling scripts:
         faction/basic,crimes,members
