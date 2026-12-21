@@ -188,12 +188,13 @@ class TornGateway:
     def user_profile(self, user_id, pool="default"):
         return self._get_v1("user", "profile", resource_id=int(user_id), pool=pool)
 
-    def faction_basic(self, pool="default"):
+    def faction_basic(self, pool="default", timestamp=None):
 
         return self._get_v1(
             "faction",
             "basic",
             pool=pool,
+            timestamp=timestamp,
         )
 
     def faction_inventory(self, category, pool="default"):
@@ -322,6 +323,7 @@ class TornGateway:
         from_ts=None,
         to_ts=None,
         sort=None,
+        timestamp=None,
     ):
         """
         Get faction OC 2.0 crimes with slot/item requirement data.
@@ -340,6 +342,7 @@ class TornGateway:
             limit=limit,
             filters=filters,
             sort=sort,
+            timestamp=timestamp,
             to=to_ts,
             **{"from": from_ts},
         )
@@ -347,7 +350,7 @@ class TornGateway:
     def faction_members_v2(self, pool="default"):
         return self._get_v2("faction", "members", pool=pool, striptags="true")
 
-    def faction_basic_crimes_members_v2(self, category="available,completed", offset=0, limit=100, pool="default"):
+    def faction_basic_crimes_members_v2(self, category="available,completed", offset=0, limit=100, pool="default", timestamp=None):
         """
         Combined v2 payload used by OC tooling scripts:
         faction/basic,crimes,members
@@ -361,6 +364,7 @@ class TornGateway:
             offset=offset,
             limit=limit,
             striptags="true",
+            timestamp=timestamp,
         )
 
     def faction_rankedwars(self, pool="default"):

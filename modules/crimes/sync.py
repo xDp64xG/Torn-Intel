@@ -40,15 +40,15 @@ class CrimeSync(BaseSync):
             total = 0
             for f in self.services.settings.list_factions():
                 self.logger.info(f"Syncing crimes for faction {f.tag} ({f.name})...")
-                total += self._sync_one_faction(mode=mode, faction=f.tag, pages=kwargs.get("pages", 50))
+                total += self._sync_one_faction(mode=mode, faction=f.tag, pages=kwargs.get("pages", 50), force=kwargs.get("force", False))
             return total
 
-        return self._sync_one_faction(mode=mode, faction=faction, pages=kwargs.get("pages", 50))
+        return self._sync_one_faction(mode=mode, faction=faction, pages=kwargs.get("pages", 50), force=kwargs.get("force", False))
 
-    def _sync_one_faction(self, mode="backfill", faction=None, pages=50):
+    def _sync_one_faction(self, mode="backfill", faction=None, pages=50, force=False):
 
         if mode == "live":
-            return self._sync_snapshot(faction=faction)
+            return self._sync_snapshot(faction=faction, force=force)
 
         if mode == "backfill":
             return self._backfill(pages=pages, faction=faction)
@@ -59,10 +59,12 @@ class CrimeSync(BaseSync):
 
     #######################################################
 
-    def _sync_snapshot(self, faction=None):
+    def _sync_snapshot(self, faction=None, force=False):
 
-        snapshot = self.crimes.fetch_snapshot(faction=faction)
+        snapshot = self.crimes.fetch_snapshot(faction=faction, **({"force": True} if force else {}))
         if not snapshot.get("ok", True) or not snapshot.get("members"):
+            if force:
+                raise RuntimeError("The forced crime snapshot was incomplete or unavailable.")
             self.logger.warning(f"Crimes snapshot sync skipped for {faction or 'default'}: incomplete or invalid snapshot from Torn API")
             return 0
 

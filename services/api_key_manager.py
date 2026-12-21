@@ -11,6 +11,8 @@ import time
 from collections import defaultdict
 from typing import Any
 
+from services.managed_api_keys import ManagedApiKeyStore
+
 
 class ApiKeyManager:
     """
@@ -51,15 +53,17 @@ class ApiKeyManager:
         if "GTS" not in self.pools and self.api_keys:
             self.pools["GTS"] = list(self.api_keys)
 
-        # Collect ALL unique keys
-        all_keys = []
-        for p_keys in self.pools.values():
-            for k in p_keys:
-                if k not in all_keys:
-                    all_keys.append(k)
-        if not all_keys and self.api_keys:
-            all_keys = list(self.api_keys)
-        self.pools["ALL"] = all_keys
+        self.configured_pools = {tag: list(keys) for tag, keys in self.pools.items()}
+        self.managed_store = None
+        self._managed_refresh_at = 0.0
+        database_path = getattr(settings, "database_path", None) if settings else None
+        if database_path:
+            self.managed_store = ManagedApiKeyStore(
+                database_path, getattr(settings, "torn_user_api_key_encryption_key", ""),
+            )
+            self.refresh_managed_keys()
+        else:
+            self._rebuild_all_pool()
 
         # Legacy current key index
         self.current_key_index = 0
@@ -74,9 +78,44 @@ class ApiKeyManager:
             "total_rate_limits": 0,
         })
 
+    def _rebuild_all_pool(self):
+        # Collect ALL unique keys
+        all_keys = []
+        for p_keys in self.pools.values():
+            for k in p_keys:
+                if k not in all_keys:
+                    all_keys.append(k)
+        if not all_keys and self.api_keys:
+            all_keys = list(self.api_keys)
+        self.pools["ALL"] = all_keys
+
+    def refresh_managed_keys(self):
+        if self.managed_store is None:
+            return
+        rows = self.managed_store.list_keys("pool")
+        pools = {tag: list(keys) for tag, keys in self.configured_pools.items()}
+        for row in rows:
+            faction = self.settings.get_faction(row["faction_tag"])
+            if faction is None or faction.faction_id != row["faction_id"]:
+                continue
+            keys = pools.setdefault(faction.tag, [])
+            if row["api_key"] not in keys:
+                keys.append(row["api_key"])
+        self.pools = pools
+        for tag, faction in self.settings.factions.items():
+            faction.api_keys = list(pools.get(tag, []))
+        default = self.settings.default_faction
+        if default:
+            self.settings.api_keys = list(default.api_keys)
+            self.settings.api_key = default.api_keys[0] if default.api_keys else ""
+        self._rebuild_all_pool()
+        self._managed_refresh_at = time.monotonic() + 5
+
     ########################################################
 
     def _resolve_pool_keys(self, pool: str | None = "default") -> tuple[str, list[str]]:
+        if self.managed_store is not None and time.monotonic() >= self._managed_refresh_at:
+            self.refresh_managed_keys()
         if not pool or pool == "default":
             tag = self.settings.default_faction.tag if self.settings and self.settings.default_faction else "GTS"
         else:
@@ -87,7 +126,7 @@ class ApiKeyManager:
 
         if self.settings:
             faction = self.settings.get_faction(tag)
-            if faction and faction.api_keys:
+            if faction:
                 return faction.tag, faction.api_keys
 
         if tag == "GLOBAL" and "GLOBAL" in self.pools and self.pools["GLOBAL"]:
@@ -126,7 +165,7 @@ class ApiKeyManager:
         """
         pool_tag, keys = self._resolve_pool_keys(pool)
         if not keys:
-            return self.settings.api_key if self.settings else ""
+            raise RuntimeError(f"No API keys configured for pool '{pool_tag}'.")
 
         start_index = self.pool_indices[pool_tag] % len(keys)
         curr = start_index

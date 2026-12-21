@@ -84,6 +84,25 @@ Notes:
 - `TORN_DISCORD_ENABLE_MESSAGE_CONTENT_INTENT=0` (default) avoids privileged-intent errors and supports slash commands.
 - Set it to `1` only if you also enable **Message Content Intent** in the Discord Developer Portal and want `!ti` prefix commands.
 - To enable member key submission, generate a Fernet encryption key with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode('ascii'))"` in your project environment and store it as `TORN_USER_API_KEY_ENCRYPTION_KEY` in `.env`. Keep it private and stable across restarts; replacing it makes previously saved member keys unreadable. Members then use `/add` followed by `/ti_add_api_key`. Existing key submission also validates overdose-stat access, so custom keys need those existing permissions as well as user `revives` for chance estimates.
+- To submit keys on behalf of consenting members or add faction-pool keys, set
+  `TORN_DISCORD_GUILD_ID` and use `/ti_manage_api_key` in that server with
+  Manage Server permission. Select a faction, action (`Add member key` or
+  `Add faction pool key`), and the owner's Torn ID, then enter the key in the
+  private modal. Never paste keys into a channel. Torn must confirm the owner
+  and current faction; member keys must also provide overdose-stat access.
+  Keys are encrypted with the same Fernet key. A member's own submitted key
+  takes precedence over an officer-added member key. Remove officer-added keys
+  using the corresponding remove action and owner ID; this does not remove a
+  member's own key or keys configured in `.env`.
+- Submitting either kind of key or using `/ti_add_api_key` tests the basic,
+  armoury, funds, and attack faction-news selections and privately reports
+  which access was confirmed. A failed check can also mean an API or network
+  error and does not prevent saving. Pool keys rotate for faction API calls,
+  so ensure each key has the permissions needed by the enabled watchers.
+  Membership is checked on submission; remove a pool key if its owner leaves
+  the faction or withdraws consent.
+  The bot updates its pool immediately; restart other running processes after
+  pool changes. Newly started processes load the encrypted keys automatically.
 
 Run:
 
@@ -475,8 +494,14 @@ features run on the first poll at or after `hour` UTC (default 18).
 /ti_oc_alerts faction:GTS feature:CPR requirements officer report action:on channel:#oc-officers hour:18 mention_members:false
 /ti_oc_alerts faction:GTS feature:Members missing an OC item action:post
 /ti_oc_alerts faction:GTS feature:CPR requirements officer report action:post
+/ti_oc_refresh faction:GTS
 ```
 
+- `/ti_oc_refresh` requires Manage Channels permission. It requests a fresh
+  snapshot, bypasses the shared 60-second local cache, and syncs active slots,
+  members, CPR and delay state to the database. It supplies Torn's timestamp
+  cache-buster; Torn's own caching and API availability still apply. The
+  command replies privately and does not post an alert or report.
 - **Payout reminders**: successful crimes with cash or item rewards that have not been
   paid through Torn's payout system `hours` (default 24) after completion are
   listed in a reminder, repeated every `hours` while unpaid (crimes older than
@@ -1424,7 +1449,7 @@ Crimes command output is colorized in terminal for faster scanning (`search`, `o
 
 ### OC CRP Fit userscript
 
-Install or update `scripts/tampermonkey/Torn OC CRP Fit.user.js` (version 1.7.0).
+Install or update `scripts/tampermonkey/Torn OC CRP Fit.user.js` (version 1.8.0).
 On the faction crimes page, choose GTS or GTH in the always-visible table
 selector; the choice is remembered. The tables load from the repository's raw
 GitHub JSON files, and refresh hourly while the OC tab is open. A custom JSON URL
@@ -1437,12 +1462,14 @@ otherwise no roles are evaluated. The Tampermonkey **Refresh CRP table** menu
 command retries immediately.
 Card detection uses Torn's actual slot headers, so role words in crime
 descriptions do not hide occupied/planning slots on desktop or mobile.
+Slot outlines show eligibility, and the required CPR appears below the Weight
+value when a Weight box is present.
 
 Run its regression checks with `node tests/unit/test_oc_crp_fit.js`.
 For the DOM regression, serve `tests/unit/test_oc_crp_fit_dom.html` at
 `/factions.php?step=your#/tab=crimes` and the userscript at its normal
 `/scripts/tampermonkey/` path. Its page title reports PASS/FAIL after checking
-all nine slot overlays on both desktop and mobile layouts.
+the slot outlines and CPR requirements on desktop and mobile layouts.
 
 ### Crime Template Rules (Tier + Override Management)
 

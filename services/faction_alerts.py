@@ -131,14 +131,14 @@ def _response_field_paths(payload: dict, prefix: str = "", depth: int = 0) -> li
     return paths
 
 
-def validate_user_api_key(
+def validate_faction_key_identity(
     api_key: str,
     expected_user_id: int,
     expected_faction_id: int,
     base_url: str,
     comment: str = "Torn Intel",
 ) -> dict:
-    """Confirm a key belongs to the linked user and can read the OD stat."""
+    """Confirm the key owner and their current faction."""
     basic = _torn_request_json(
         "user/",
         {"selections": "basic", "key": api_key, "comment": comment},
@@ -152,7 +152,7 @@ def validate_user_api_key(
     except (TypeError, ValueError):
         actual_user_id = 0
     if actual_user_id != int(expected_user_id):
-        raise ValueError("That API key does not belong to the Torn account linked with /add.")
+        raise ValueError("That API key does not belong to the specified Torn account.")
 
     faction_response = _torn_request_json(
         "v2/user/faction",
@@ -167,12 +167,41 @@ def validate_user_api_key(
     if actual_faction_id != int(expected_faction_id):
         raise ValueError("That Torn account is not currently a member of the selected faction.")
 
-    od_count = fetch_user_od_count(api_key, expected_user_id, base_url, comment)
     return {
         "torn_user_id": actual_user_id,
         "user_name": str(identity.get("name") or f"User {actual_user_id}"),
-        "od_count": od_count,
     }
+
+
+def validate_user_api_key(
+    api_key: str,
+    expected_user_id: int,
+    expected_faction_id: int,
+    base_url: str,
+    comment: str = "Torn Intel",
+) -> dict:
+    """Confirm the key owner, faction, and access to their overdose stat."""
+    identity = validate_faction_key_identity(
+        api_key, expected_user_id, expected_faction_id, base_url, comment,
+    )
+    identity["od_count"] = fetch_user_od_count(api_key, expected_user_id, base_url, comment)
+    return identity
+
+
+def check_faction_news_access(api_key: str, base_url: str, comment: str = "Torn Intel") -> dict[str, bool]:
+    """Probe each v1 faction news selection without disclosing API-key errors."""
+    results = {}
+    for selection in ("basicnews", "armorynews", "fundsnews", "attacknews"):
+        try:
+            response = _torn_request_json(
+                "faction/",
+                {"selections": selection, "key": api_key, "comment": comment},
+                base_url,
+            )
+            results[selection] = isinstance(response.get(selection), (dict, list))
+        except ValueError:
+            results[selection] = False
+    return results
 
 
 def normalize_faction_inventory(response: dict) -> dict[int, dict]:

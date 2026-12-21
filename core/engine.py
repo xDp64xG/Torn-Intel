@@ -734,6 +734,9 @@ class TornIntel:
                 logger=self.services.logger,
                 settings=self.services.settings,
                 gateway=self.services.gateway,
+                refresh_crimes=lambda faction: self.modules.get("crimes").sync(
+                    mode="live", faction=faction, force=True,
+                ),
             )
 
     #######################################################

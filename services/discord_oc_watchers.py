@@ -5,16 +5,19 @@ from __future__ import annotations
 import asyncio
 import io
 import logging
+import sqlite3
 import time
 from collections import Counter
 from datetime import datetime, timezone
 
 import discord
+import requests
 from discord import app_commands
 
 from repositories.oc_watch_repository import OcWatchRepository
 from services.crime_service import CrimeService
 from services.faction_alerts import normalize_faction_inventory
+from services.http_client import RateLimitError
 from services.oc_cpr_tables import format_table, selected_table, source_label
 from services.oc_watchers import (
     DAY, INVENTORY_CATEGORIES, as_list, cpr_issues, format_duration,
@@ -34,7 +37,7 @@ DEFAULTS = {
 
 
 class DiscordOcWatchers:
-    def __init__(self, bot, settings, gateway, store, can_manage, logger=None, discord_user_for_torn_id=None):
+    def __init__(self, bot, settings, gateway, store, can_manage, logger=None, discord_user_for_torn_id=None, refresh_crimes=None):
         self.bot = bot
         self.settings = settings
         self.gateway = gateway
@@ -42,6 +45,7 @@ class DiscordOcWatchers:
         self.can_manage = can_manage
         self.logger = logger or logging.getLogger(__name__)
         self.discord_user_for_torn_id = discord_user_for_torn_id or (lambda _torn_id: None)
+        self.refresh_crimes = refresh_crimes
         self.repository = OcWatchRepository(settings.database_path)
         self.crimes = CrimeService(gateway, self.logger)
         self.tasks = {}
@@ -453,6 +457,13 @@ class DiscordOcWatchers:
                 hours=hours, days=days, hour=hour, crime_id=crime_id, mention_members=mention_members,
             )
 
+        @self.bot.tree.command(name="ti_oc_refresh", description="Force a fresh organized crime snapshot sync")
+        @app_commands.default_permissions(manage_channels=True)
+        @app_commands.choices(faction=faction_choices)
+        @app_commands.describe(faction="Faction to refresh")
+        async def ti_oc_refresh(interaction: discord.Interaction, faction: str):
+            await self.force_refresh(interaction, faction)
+
         @self.bot.tree.command(name="ti_oc_cpr_rule", description="View or override a faction's OC crime/role CPR minimum")
         @app_commands.default_permissions(manage_channels=True)
         @app_commands.choices(
@@ -499,6 +510,32 @@ class DiscordOcWatchers:
             url: str | None = None,
         ):
             await self.configure_cpr_table(interaction, faction, action, url)
+
+    async def force_refresh(self, interaction, tag):
+        if interaction.guild is None or not self.can_manage(interaction):
+            await interaction.response.send_message("Run this in a server with Manage Channels permission.", ephemeral=True)
+            return
+        faction = self.settings.get_faction(tag)
+        if faction is None or not faction.faction_id:
+            await interaction.response.send_message("Choose a configured faction with a Torn faction ID.", ephemeral=True)
+            return
+        if self.refresh_crimes is None or self.gateway is None or not faction.api_keys:
+            await interaction.response.send_message("Crime refresh or the faction API pool is unavailable.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            count = await asyncio.to_thread(self.refresh_crimes, faction.tag)
+        except (RuntimeError, ValueError, KeyError, TypeError, OSError, sqlite3.Error,
+                requests.RequestException, RateLimitError) as exc:
+            self.logger.warning(f"[{faction.tag}] Forced crime sync failed: {type(exc).__name__}")
+            await interaction.followup.send(
+                "The crime snapshot could not be refreshed and synced; check the bot logs.", ephemeral=True,
+            )
+            return
+        await interaction.followup.send(
+            f"[{faction.tag}] Crime snapshot refreshed and synced: {count} active slots. "
+            "This does not post OC reports.", ephemeral=True,
+        )
 
     async def configure_cpr_table(self, interaction, tag, action, url):
         if interaction.guild is None or not self.can_manage(interaction):

@@ -32,8 +32,8 @@ class ApiCache:
             return json.loads(row[0]), row[1]
         return None
 
-    def get_or_fetch(self, key, ttl, fetch, valid):
-        cached = self.get(key, ttl)
+    def get_or_fetch(self, key, ttl, fetch, valid, *, force=False):
+        cached = None if force else self.get(key, ttl)
         if cached is not None:
             return cached
         # Include the database identity so independent deployments do not block each other.
@@ -43,7 +43,7 @@ class ApiCache:
         while True:
             try:
                 with single_instance(name, lock_dir=self.database_path.parent):
-                    cached = self.get(key, ttl)
+                    cached = None if force else self.get(key, ttl)
                     if cached is not None:
                         return cached
                     payload = fetch()

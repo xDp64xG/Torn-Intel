@@ -2,7 +2,7 @@
 // @name         Torn OC CRP Fit
 // @namespace    http://tampermonkey.net/
 // @author       JeffBezas
-// @version      1.7.0
+// @version      1.8.0
 // @description  Highlights the organised crime slots that best fit your CPR, using the faction CRP/weight table.
 // @match        https://www.torn.com/factions.php*
 // @grant        GM_registerMenuCommand
@@ -31,11 +31,11 @@
   const TABLE_PROFILES = {
     GTS: {
       label: 'GTS',
-      url: 'https://raw.githubusercontent.com/xDp64xG/Torn-Intel/main/data/oc_crp_table.json'
+      url: 'https://raw.githubusercontent.com/xDp64xG/Torn-Intel/developer/data/oc_crp_table.json'
     },
     GTH: {
       label: 'GTH',
-      url: 'https://raw.githubusercontent.com/xDp64xG/Torn-Intel/main/data/oc_crp_table_gth.json'
+      url: 'https://raw.githubusercontent.com/xDp64xG/Torn-Intel/developer/data/oc_crp_table_gth.json'
     },
     custom: { label: 'Custom URL', url: null }
   };
@@ -67,12 +67,7 @@
     #crp-overlay .crp-best { border: 2px solid #4caf50; background: rgba(76,175,80,0.18); }
     #crp-overlay .crp-ok { border: 2px solid #8bc34a; }
     #crp-overlay .crp-low { border: 2px dashed #e53935; background: rgba(229,57,53,0.10); }
-    #crp-overlay .crp-badge {
-      position: absolute; top: 0; right: 0;
-      max-width: 100%; box-sizing: border-box; overflow-wrap: anywhere;
-      font-size: 10px; line-height: 12px; padding: 1px 4px; border-radius: 0 3px 0 3px;
-      background: rgba(0,0,0,0.85); color: #fff; text-align: right; white-space: pre-line;
-    }
+    .crp-requirement { display: block; font-size: 10px; line-height: 12px; }
     #crp-panel {
       position: fixed; right: max(12px, env(safe-area-inset-right));
       bottom: max(12px, env(safe-area-inset-bottom)); z-index: 2147483647;
@@ -414,10 +409,21 @@
     return crime.rolesByBase.has(key) ? key : null;
   }
 
+  function weightValue(slot) {
+    const label = Array.from(slot.querySelectorAll('.label'))
+      .find(element => norm(element.textContent) === 'weight');
+    return label && label.parentElement
+      ? Array.from(label.parentElement.children).find(element => element.classList.contains('value'))
+      : null;
+  }
+
   // Torn renders your pass rate for the position in the slot header.
   function readCpr(slot) {
     const chance = slot.querySelector('[class*="successChance"]');
-    const text = chance ? chance.textContent : slot.textContent;
+    const weight = chance ? null : weightValue(slot);
+    const text = chance ? chance.textContent : weight
+      ? slot.textContent.replace(weight.parentElement.textContent, '')
+      : slot.textContent;
     const match = text.match(/(\d{1,3})\s*%/) || (chance && text.match(/(\d{1,3})/));
     if (match) return parseInt(match[1], 10);
     return manualCpr || null;
@@ -524,6 +530,7 @@
   // Torn's React tree rewrites className on every re-render, so highlights are
   // drawn as absolutely positioned boxes in an overlay layer instead.
   let highlights = [];
+  let requirements = new Set();
 
   function overlayRoot() {
     let root = document.getElementById(OVERLAY_ID);
@@ -537,8 +544,31 @@
 
   function clearMarks() {
     highlights = [];
+    requirements.forEach(requirement => requirement.remove());
+    requirements.clear();
     const root = document.getElementById(OVERLAY_ID);
     if (root) root.innerHTML = '';
+  }
+
+  function updateRequirements(entries) {
+    const current = new Set();
+    entries.forEach(entry => {
+      const value = weightValue(entry.slot);
+      if (!value) return;
+      let requirement = value.querySelector('.crp-requirement');
+      if (!requirement) {
+        requirement = document.createElement('span');
+        requirement.className = 'crp-requirement';
+        value.appendChild(requirement);
+      }
+      const text = `CPR needed: ${entry.role.min_cpr}`;
+      if (requirement.textContent !== text) requirement.textContent = text;
+      current.add(requirement);
+    });
+    requirements.forEach(requirement => {
+      if (!current.has(requirement)) requirement.remove();
+    });
+    requirements = current;
   }
 
   function drawHighlights() {
@@ -557,10 +587,6 @@
       box.style.width = `${rect.width}px`;
       box.style.height = `${rect.height}px`;
 
-      const badge = document.createElement('span');
-      badge.className = 'crp-badge';
-      badge.textContent = entry.label;
-      box.appendChild(badge);
       root.appendChild(box);
     });
   }
@@ -600,10 +626,10 @@
 
     highlights = evaluated.map(entry => ({
       slot: entry.slot,
-      kind: best[0] === entry ? 'crp-best' : entry.eligible ? 'crp-ok' : 'crp-low',
-      label: `${entry.memberName || (entry.occupied ? 'OCCUPIED' : 'OPEN')}\n${entry.cpr ?? '?'}/${entry.role.min_cpr} · w ${(entry.role.weight * 100).toFixed(1)}%`
+      kind: best[0] === entry ? 'crp-best' : entry.eligible ? 'crp-ok' : 'crp-low'
     }));
 
+    updateRequirements(evaluated);
     drawHighlights();
     renderPanel(best, evaluated);
   }
@@ -753,7 +779,7 @@
   }
 
   function isOurs(node) {
-    return !!(node && node.closest && node.closest(`#${OVERLAY_ID}, #crp-panel`));
+    return !!(node && node.closest && node.closest(`#${OVERLAY_ID}, #crp-panel, .crp-requirement`));
   }
 
   let frame = null;
@@ -772,7 +798,9 @@
     if (isOcPage()) loadTable().then(scan);
   }, TABLE_REFRESH_MS);
   new MutationObserver(mutations => {
-    if (mutations.every(m => isOurs(m.target))) return;
+    if (mutations.every(m => isOurs(m.target) ||
+      (m.type === 'childList' && [...m.addedNodes, ...m.removedNodes].length > 0 &&
+        [...m.addedNodes, ...m.removedNodes].every(isOurs)))) return;
     reposition();
     schedule();
   }).observe(document.body, {

@@ -4,6 +4,8 @@ services/crime_service.py
 Turns raw Torn OC crime payloads into parsed slot and CPR rows.
 """
 
+import time
+
 from modules.crimes.parser import CrimeParser
 from services.api_cache import ApiCache, faction_cache_key
 
@@ -38,22 +40,24 @@ class CrimeService:
 
     #######################################################
 
-    def fetch_snapshot(self, faction=None):
+    def fetch_snapshot(self, faction=None, *, force=False):
 
+        timestamp = int(time.time()) if force else None
         if self.api_cache is not None:
             tag, _ = self._resolve_faction_meta(faction)
             snapshot, _ = self.api_cache.get_or_fetch(
                 faction_cache_key(self.gateway.settings, tag, "oc-snapshot"),
                 60,
-                lambda: self._fetch_snapshot(faction),
+                lambda: self._fetch_snapshot(faction, timestamp=timestamp),
                 lambda payload: bool(payload.get("ok")),
+                force=force,
             )
             return snapshot
-        return self._fetch_snapshot(faction)
+        return self._fetch_snapshot(faction, timestamp=timestamp)
 
-    def _fetch_snapshot(self, faction=None):
+    def _fetch_snapshot(self, faction=None, *, timestamp=None):
         faction_tag, faction_id = self._resolve_faction_meta(faction)
-        response, has_members = self._fetch_crime_response(pool=faction_tag)
+        response, has_members = self._fetch_crime_response(pool=faction_tag, timestamp=timestamp)
         item_names = self._get_item_name_map()
 
         if not isinstance(response, dict):
@@ -81,9 +85,9 @@ class CrimeService:
                 "crime_status_rows": [],
             }
 
-        members = CrimeParser.parse_members(response, faction_id=faction_id, faction_tag=faction_tag) if has_members else self.fetch_roster_members(faction=faction)
+        members = CrimeParser.parse_members(response, faction_id=faction_id, faction_tag=faction_tag) if has_members else self.fetch_roster_members(faction=faction, timestamp=timestamp)
         if not members:
-            members = self.fetch_roster_members(faction=faction)
+            members = self.fetch_roster_members(faction=faction, timestamp=timestamp)
 
         member_names = {
             int(member["user_id"]): member["user_name"]
@@ -112,16 +116,17 @@ class CrimeService:
 
     #######################################################
 
-    def _fetch_crime_response(self, pool="default"):
+    def _fetch_crime_response(self, pool="default", timestamp=None):
 
         limit = self.CRIME_PAGE_SIZE
-        response = self.gateway.faction_basic_crimes_members_v2(category="available,completed", limit=limit, pool=pool)
+        extra = {"timestamp": timestamp} if timestamp is not None else {}
+        response = self.gateway.faction_basic_crimes_members_v2(category="available,completed", limit=limit, pool=pool, **extra)
         has_members = True
         crimes = self._crime_batch(response)
 
         # Fallback if combined endpoint is unavailable.
         if crimes is None:
-            response = self.gateway.faction_crimes_v2(category="available,completed", limit=limit, pool=pool)
+            response = self.gateway.faction_crimes_v2(category="available,completed", limit=limit, pool=pool, **extra)
             has_members = False
             crimes = self._crime_batch(response)
             if crimes is None:
@@ -138,7 +143,7 @@ class CrimeService:
         for page in range(self.MAX_AVAILABLE_PAGES):
             offset = page * limit
             payload = self.gateway.faction_crimes_v2(
-                category="available", offset=offset, limit=limit, pool=pool,
+                category="available", offset=offset, limit=limit, pool=pool, **extra,
             )
             batch = self._crime_batch(payload)
             if batch is None:
@@ -186,17 +191,18 @@ class CrimeService:
 
     #######################################################
 
-    def fetch_roster_members(self, faction=None):
+    def fetch_roster_members(self, faction=None, timestamp=None):
 
         faction_tag, faction_id = self._resolve_faction_meta(faction)
-        response = self.gateway.faction_basic_crimes_members_v2(category="available,completed", pool=faction_tag)
+        extra = {"timestamp": timestamp} if timestamp is not None else {}
+        response = self.gateway.faction_basic_crimes_members_v2(category="available,completed", pool=faction_tag, **extra)
         members = CrimeParser.parse_members(response, faction_id=faction_id, faction_tag=faction_tag)
 
         if members:
             return members
 
         # Fallback for keys that cannot access the combined v2 endpoint.
-        response = self.gateway.faction_basic(pool=faction_tag)
+        response = self.gateway.faction_basic(pool=faction_tag, **extra)
         return CrimeParser.parse_members(response, faction_id=faction_id, faction_tag=faction_tag)
 
     #######################################################

@@ -46,8 +46,12 @@ from repositories.bank_request_repository import (
     bank_request_expiry,
 )
 from services.bank_balance import BankBalanceError, find_vault_payment, resolve_withdrawal
-from services.faction_alerts import ArmouryStockTracker, OverdoseTracker, format_armoury_stock_alert, validate_user_api_key
+from services.faction_alerts import (
+    ArmouryStockTracker, OverdoseTracker, check_faction_news_access, format_armoury_stock_alert,
+    validate_user_api_key,
+)
 from services.instance_lock import InstanceAlreadyRunning, single_instance
+from services.managed_api_keys import ManagedApiKeyStore
 from services.revive_chance import ReviveChanceTracker
 from services.revive_operations import ReviveOperations
 from services.shoplifting_watcher import ShopliftingWatcher
@@ -296,6 +300,7 @@ class ReviveDiscordStore:
         self.api_key_encryption_key = str(api_key_encryption_key or "").strip()
         self._ensure_tables()
         self._ensure_notification_columns()
+        self.managed_api_keys = ManagedApiKeyStore(self.database_path, self.api_key_encryption_key)
 
     def _key_cipher(self):
         if not self.api_key_encryption_key:
@@ -612,7 +617,8 @@ class ReviveDiscordStore:
         finally:
             conn.close()
         if row is None:
-            return None
+            managed = self.managed_api_keys.list_keys("member", torn_user_id=torn_user_id)
+            return managed[0]["api_key"] if managed else None
         try:
             return self._key_cipher().decrypt(row["api_key_ciphertext"].encode("ascii")).decode("utf-8")
         except (InvalidToken, UnicodeEncodeError, UnicodeDecodeError):
@@ -679,6 +685,11 @@ class ReviveDiscordStore:
                 except (InvalidToken, UnicodeEncodeError, UnicodeDecodeError):
                     continue
                 result.append(item)
+            existing_ids = {item["torn_user_id"] for item in result}
+            result.extend(
+                item for item in self.managed_api_keys.list_keys("member", faction_id=faction_id)
+                if item["torn_user_id"] not in existing_ids
+            )
             return result
         finally:
             conn.close()
@@ -2133,6 +2144,7 @@ def serve_discord_bot(
     logger=None,
     settings=None,
     gateway=None,
+    refresh_crimes=None,
 ):
     try:
         import discord
@@ -2305,6 +2317,7 @@ def serve_discord_bot(
         )
 
     from services.discord_faction_watchers import DiscordFactionWatchers
+    from services.discord_api_keys import DiscordApiKeys, news_access_text
     from services.discord_oc_watchers import DiscordOcWatchers
     from services.discord_weapon_donations import DiscordWeaponDonations
     from services.discord_revive_operations import (
@@ -2319,9 +2332,11 @@ def serve_discord_bot(
     faction_watchers = DiscordFactionWatchers(
         bot, settings, gateway, revive_store, can_manage_alert_channels, logger,
     )
+    DiscordApiKeys(bot, settings, gateway, revive_store, logger or logging.getLogger(__name__))
     oc_watchers = DiscordOcWatchers(
         bot, settings, gateway, revive_store, can_manage_alert_channels, logger,
         discord_user_for_torn_id=revive_store.get_discord_user_for_torn_id,
+        refresh_crimes=refresh_crimes,
     )
     DiscordWeaponDonations(bot, settings, can_manage_alert_channels, logger)
     revive_contracts = DiscordReviveOperations(
@@ -4637,6 +4652,10 @@ def serve_discord_bot(
                     settings.base_url,
                     getattr(settings, "comment", "Torn Intel"),
                 )
+                news = await asyncio.to_thread(
+                    check_faction_news_access, api_key, settings.base_url,
+                    getattr(settings, "comment", "Torn Intel"),
+                )
                 revive_store.set_user_api_key(
                     discord_user_id=int(interaction.user.id),
                     torn_user_id=int(linked_torn_id),
@@ -4659,7 +4678,8 @@ def serve_discord_bot(
                 return
 
             await interaction.followup.send(
-                f"API key validated and saved for {faction.name}. Current OD count ({validation['od_count']}) set as the tracking baseline.",
+                f"API key validated and saved for {faction.name}. Current OD count ({validation['od_count']}) "
+                f"set as the tracking baseline. {news_access_text(news)}",
                 ephemeral=True,
             )
 
