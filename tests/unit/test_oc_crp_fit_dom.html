@@ -33,12 +33,15 @@
           </div>
         </div>
         <div data-fixture-row class="wrapper___test">${crime.roles.map((role, index) => `
-          <div data-fixture-slot class="wrapper___test ${crime.open ? 'waitingJoin___test' : 'successGreen___test'}">
+          <div data-fixture-slot data-crime="${crime.name}" data-role="${role}" class="wrapper___test ${crime.open ? 'waitingJoin___test' : 'successGreen___test'}">
             <button class="slotHeader___test" type="button">
               <span class="title___test">${role}</span>
-              <div class="successChance___test">${crime.cpr ? crime.cpr[index] : 80 + index}</div>
+              ${crime.name === 'Disorderly Conduct' && index === 0 ? '' :
+                `<div class="successChance___test">${crime.cpr ? crime.cpr[index] : 80 + index}</div>`}
             </button>
             <div class="slotBody___test">
+              ${crime.name === 'Disorderly Conduct' && index === 3 ? '' :
+                '<div class="weight"><span class="label">Weight</span><span class="value">31.3%</span></div>'}
               ${crime.open ? 'Join' : `
                 <div class="badge___test">
                   <img src="data:," alt="Member ${index + 1}">
@@ -51,10 +54,19 @@
         `).join('')}</div>
       </div>
     `).join('');
-    window.GM_getValue = (_key, fallback) => fallback;
+    window.GM_getValue = (key, fallback) => key === 'gts_crp_table_profile' ? 'GTS' :
+      key === 'gts_crp_manual_cpr' ? 80 : fallback;
     window.GM_setValue = () => {};
     window.GM_registerMenuCommand = () => {};
-    window.GM_xmlhttpRequest = options => queueMicrotask(() => options.onerror());
+    window.GM_xmlhttpRequest = options => {
+      const file = options.url.includes('oc_crp_table_gth.json') ? 'oc_crp_table_gth.json' : 'oc_crp_table.json';
+      fetch(`/data/${file}`)
+        .then(response => response.text().then(text => {
+          window.fixtureTable = JSON.parse(text);
+          options.onload({ status: response.status, responseText: text });
+        }))
+        .catch(() => options.onerror());
+    };
     window.GM_addStyle = css => {
       const style = document.createElement('style');
       style.textContent = css;
@@ -68,11 +80,31 @@
     function checkHighlights(client) {
       const boxes = Array.from(document.querySelectorAll('#crp-overlay .crp-box'));
       const slots = Array.from(document.querySelectorAll('[data-fixture-slot]'));
+      const roleFor = slot => {
+        const crime = window.fixtureTable.crimes.find(item => item.name === slot.dataset.crime);
+        return crime && crime.roles.find(item =>
+          item.position.replace(/\s*#?\d+\s*$/, '') === slot.dataset.role
+        );
+      };
+      const matchedSlots = slots.filter(roleFor);
+      const requirementsMatch = slots.every(slot => {
+        const value = slot.querySelector('.weight .value');
+        const role = roleFor(slot);
+        if (!value || !role) return !slot.querySelector('.crp-requirement');
+        const requirement = value.querySelector('.crp-requirement');
+        const range = document.createRange();
+        range.selectNode(value.firstChild);
+        return value.firstChild.textContent === '31.3%' &&
+          value.querySelectorAll('.crp-requirement').length === 1 &&
+          requirement.textContent === `CPR needed: ${role.min_cpr}` &&
+          requirement.getBoundingClientRect().top >= range.getBoundingClientRect().bottom;
+      });
       checks.push({
         client,
-        passed: boxes.length === slots.length && boxes.every(box =>
+        passed: requirementsMatch && !document.querySelector('#crp-overlay .crp-badge') &&
+          boxes.length === matchedSlots.length && boxes.every(box =>
           box.classList.contains('crp-best') || box.classList.contains('crp-ok')
-        ) && slots.every(slot => {
+        ) && matchedSlots.every(slot => {
           const rect = slot.getBoundingClientRect();
           return boxes.some(box =>
             Math.abs(parseFloat(box.style.top) - (rect.top + scrollY)) < 1 &&
@@ -81,8 +113,9 @@
             Math.abs(parseFloat(box.style.height) - rect.height) < 1
           );
         }),
-        expected: slots.length,
-        highlighted: boxes.length
+        expected: matchedSlots.length,
+        highlighted: boxes.length,
+        requirementsMatch
       });
     }
     setTimeout(() => {
@@ -91,10 +124,28 @@
       window.dispatchEvent(new Event('hashchange'));
       setTimeout(() => {
         checkHighlights('mobile');
-        const passed = checks.every(check => check.passed);
-        document.getElementById('test-results').textContent =
-          `${passed ? 'PASS' : 'FAIL'}\n${JSON.stringify(checks, null, 2)}`;
-        document.title = `${passed ? 'PASS' : 'FAIL'} OC CRP Fit DOM regression`;
+        const value = document.querySelector('.weight .value');
+        value.innerHTML = '31.3%';
+        setTimeout(() => {
+          checkHighlights('rerendered weight');
+          const select = document.querySelector('#crp-panel select');
+          select.value = 'GTH';
+          select.dispatchEvent(new Event('change'));
+          setTimeout(() => {
+            checkHighlights('updated table');
+            location.hash = '#/tab=other';
+            setTimeout(() => {
+              checks.push({
+                client: 'cleanup',
+                passed: !document.querySelector('.crp-requirement') && !document.querySelector('.crp-box')
+              });
+              const passed = checks.every(check => check.passed);
+              document.getElementById('test-results').textContent =
+                `${passed ? 'PASS' : 'FAIL'}\n${JSON.stringify(checks, null, 2)}`;
+              document.title = `${passed ? 'PASS' : 'FAIL'} OC CRP Fit DOM regression`;
+            }, 1500);
+          }, 1500);
+        }, 1500);
       }, 1500);
     }, 100);
   </script>

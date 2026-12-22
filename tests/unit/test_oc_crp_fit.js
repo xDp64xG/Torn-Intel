@@ -11,8 +11,9 @@ const currentTable = JSON.parse(fs.readFileSync(path.join(root, 'data', 'oc_crp_
 const newNames = ['Disorderly Conduct', 'Earn Your Stripes'];
 const oldTable = { crimes: currentTable.crimes.filter(crime => !newNames.includes(crime.name)) };
 
-function harness(start = false) {
+function harness(start = false, profile = 'GTS') {
   const storage = new Map([['gts_crp_table_cache_2_GTS', JSON.stringify(oldTable)]]);
+  if (profile) storage.set('gts_crp_table_profile', profile);
   const requests = [];
   const warnings = [];
   const intervals = [];
@@ -33,9 +34,15 @@ function harness(start = false) {
   });
   const instrumented = script.replace('  const initialTableRequest = loadTable();', `
   globalThis.testApi = {
-    loadTable, setTableProfile, tableCacheKey, crimeIn, collectCardSlots, scan,
+    loadTable, setTableProfile, tableCacheKey, crimeIn, collectCardSlots, scan, renderPanel,
     names: () => Array.from(crimesByName.keys()),
+    status: () => tableStatus,
+    profile: () => tableProfile,
     highlights: () => highlights,
+    useEmptySlots: () => {
+      collectSlots = () => [];
+      drawHighlights = () => {};
+    },
     useSlots: slots => {
       collectSlots = () => slots;
       drawHighlights = () => {};
@@ -89,6 +96,17 @@ async function newJsonCrimesAreHighlightedDespiteAnOldCache() {
   assert(h.api.highlights().every(entry => ['crp-best', 'crp-ok'].includes(entry.kind)));
 }
 
+async function publishedShipHappensCanBeLoaded() {
+  const h = harness();
+  const pending = h.api.loadTable();
+  reply(h.requests[0], currentTable);
+  await pending;
+  const title = { children: [], textContent: 'Ship Happens' };
+  const crime = h.api.crimeIn({ querySelectorAll: () => [title] });
+  assert(crime, 'the published Ship Happens crime must remain readable');
+  assert(crime.rolesByBase.has('spy'), 'the final role must survive JSON parsing');
+}
+
 async function futureCrimeNamesNeedNoScriptChangesAndRequestsAreDeduplicated() {
   const h = harness();
   const first = h.api.loadTable();
@@ -122,7 +140,7 @@ async function oldProfileResponsesCannotReplaceTheSelectedTable() {
   assert.strictEqual(JSON.parse(h.storage.get('gts_crp_table_cache_2_GTH')).crimes[0].name, 'GTH Only');
 }
 
-async function failuresKeepCachedOrEmbeddedDataAndWarn() {
+async function failuresKeepOnlyTheSelectedSourcesCacheAndWarn() {
   for (const failure of ['onerror', 'ontimeout', 'onabort', 'invalid']) {
     const h = harness();
     const pending = h.api.loadTable();
@@ -134,11 +152,86 @@ async function failuresKeepCachedOrEmbeddedDataAndWarn() {
     assert.deepStrictEqual(JSON.parse(h.storage.get('gts_crp_table_cache_2_GTS')), oldTable);
   }
   const h = harness();
-  h.storage.clear();
+  h.api.setTableProfile('GTH');
   const pending = h.api.loadTable();
   h.requests[0].onerror();
   await pending;
-  assert(newNames.every(name => h.api.names().includes(name.toLowerCase())), 'offline copy should include current crimes');
+  assert.strictEqual(h.api.names().length, 0, 'another profile must not use the GTS table');
+  assert.match(h.api.status(), /unavailable/i);
+}
+
+async function firstVisitPromptsAndSelectionIsAlwaysVisible() {
+  const h = harness(false, '');
+  const elements = {};
+  const panel = {
+    style: {}, classList: { toggle: () => {} },
+    querySelector: selector => elements[selector] || (elements[selector] = {
+      addEventListener: (event, callback) => { elements[selector][event] = callback; }
+    })
+  };
+  h.context.document.getElementById = id => id === 'crp-panel' ? panel : null;
+  h.context.location.hash = '#/tab=crimes';
+  h.api.useEmptySlots();
+  await h.api.loadTable();
+  h.api.scan();
+  assert.strictEqual(h.requests.length, 0, 'a first visit should wait for a choice');
+  assert.match(panel.innerHTML, /Choose a table/);
+  assert(panel.innerHTML.indexOf('crp-table-select') < panel.innerHTML.indexOf('crp-body'),
+    'the selector must remain visible when the panel is collapsed');
+
+  elements['.crp-table-select select'].change({ target: { value: 'GTH' } });
+  assert.strictEqual(h.storage.get('gts_crp_table_profile'), 'GTH');
+  assert.match(h.requests[0].url, /\/oc_crp_table_gth\.json$/);
+  assert.match(panel.innerHTML, /Loading table/);
+  const gth = JSON.parse(fs.readFileSync(path.join(root, 'data', 'oc_crp_table_gth.json'), 'utf8'));
+  reply(h.requests[0], gth);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.strictEqual(h.api.names().length, gth.crimes.length);
+  assert.strictEqual(h.api.status(), '');
+
+  const restored = harness(false, 'GTH');
+  assert.strictEqual(restored.api.profile(), 'GTH');
+}
+
+async function selectedFactionChangesEligibilityUsingRealJson() {
+  const h = harness();
+  const gts = h.api.loadTable();
+  assert.match(h.requests[0].url, /\/oc_crp_table\.json$/);
+  reply(h.requests[0], currentTable);
+  await gts;
+
+  const title = { children: [], textContent: 'Best of the Lot' };
+  const card = {
+    textContent: title.textContent,
+    querySelector: () => null,
+    querySelectorAll: selector => selector === 'a[href]' ? [] : [title]
+  };
+  const slot = {
+    textContent: 'Car Thief Join 65%',
+    className: 'waitingJoin_test',
+    querySelector: selector => selector.includes('successChance') ? { textContent: '65%' } : null,
+    querySelectorAll: () => [{ children: [], textContent: 'Car Thief' }]
+  };
+  function evaluate() {
+    const results = [];
+    h.api.collectCardSlots(results, card, h.api.crimeIn(card), [slot]);
+    h.api.useSlots(results);
+    h.context.location.hash = '#/tab=crimes';
+    h.api.scan();
+    return { highlight: h.api.highlights()[0], minCpr: results[0].role.min_cpr };
+  }
+  assert.strictEqual(evaluate().minCpr, 60);
+  assert.strictEqual(evaluate().highlight.kind, 'crp-best');
+
+  h.api.setTableProfile('GTH');
+  const gth = h.api.loadTable();
+  assert.strictEqual(h.api.names().length, 0, 'previous faction must not be used while loading');
+  const gthTable = JSON.parse(fs.readFileSync(path.join(root, 'data', 'oc_crp_table_gth.json'), 'utf8'));
+  reply(h.requests[1], gthTable);
+  await gth;
+  assert.strictEqual(evaluate().minCpr, 70);
+  assert.strictEqual(evaluate().highlight.kind, 'crp-low');
 }
 
 async function customUrlsHaveSeparateCaches() {
@@ -175,9 +268,12 @@ async function openPagesRefreshHourlyWithoutPollingOtherTabs() {
 (async () => {
   const tests = [
     newJsonCrimesAreHighlightedDespiteAnOldCache,
+    publishedShipHappensCanBeLoaded,
     futureCrimeNamesNeedNoScriptChangesAndRequestsAreDeduplicated,
     oldProfileResponsesCannotReplaceTheSelectedTable,
-    failuresKeepCachedOrEmbeddedDataAndWarn,
+    failuresKeepOnlyTheSelectedSourcesCacheAndWarn,
+    firstVisitPromptsAndSelectionIsAlwaysVisible,
+    selectedFactionChangesEligibilityUsingRealJson,
     customUrlsHaveSeparateCaches,
     openPagesRefreshHourlyWithoutPollingOtherTabs
   ];

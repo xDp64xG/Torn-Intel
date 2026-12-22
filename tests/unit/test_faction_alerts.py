@@ -12,8 +12,27 @@ if str(ROOT) not in sys.path:
 from gateways.torn_gateway import TornGateway
 from services.faction_alerts import (
     ArmouryStockTracker, OverdoseTracker, format_armoury_stock_alert,
-    normalize_faction_inventory, validate_user_api_key,
+    check_faction_news_access, normalize_faction_inventory, validate_user_api_key,
 )
+
+
+def test_faction_news_probe_checks_each_selection_without_treating_failures_as_access(monkeypatch):
+    seen = []
+
+    def request(_path, params, _base):
+        selection = params["selections"]
+        seen.append(selection)
+        if selection == "fundsnews":
+            raise ValueError("unavailable")
+        if selection == "attacknews":
+            return {"unexpected": []}
+        return {selection: {}}
+
+    monkeypatch.setattr("services.faction_alerts._torn_request_json", request)
+    assert check_faction_news_access("test-key", "https://example.test") == {
+        "basicnews": True, "armorynews": True, "fundsnews": False, "attacknews": False,
+    }
+    assert seen == ["basicnews", "armorynews", "fundsnews", "attacknews"]
 
 
 class _StockStore:
@@ -379,6 +398,24 @@ def test_user_api_key_validation_returns_name_and_od_baseline(monkeypatch):
         "user_name": "Member",
         "od_count": 6,
     }
+
+
+def test_faction_pool_key_resolves_owner_and_checks_membership(monkeypatch):
+    from services import faction_alerts
+
+    responses = {
+        "user/": {"player_id": 123, "name": "Member"},
+        "v2/user/faction": {"faction": {"id": 99}},
+    }
+    monkeypatch.setattr(faction_alerts, "_torn_request_json", lambda path, *_: responses[path])
+    assert faction_alerts.validate_faction_key_identity("valid-key", None, 99, "https://api.torn.com") == {
+        "torn_user_id": 123, "user_name": "Member",
+    }
+    with pytest.raises(ValueError, match="not currently a member"):
+        faction_alerts.validate_faction_key_identity("valid-key", None, 100, "https://api.torn.com")
+    responses["user/"] = {"name": "Unknown"}
+    with pytest.raises(ValueError, match="valid API-key owner"):
+        faction_alerts.validate_faction_key_identity("valid-key", None, 99, "https://api.torn.com")
 
 
 def test_user_od_count_requests_drugs_category_and_reads_overdoses(monkeypatch):

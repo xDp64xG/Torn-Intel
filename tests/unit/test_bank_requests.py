@@ -1,9 +1,12 @@
+import asyncio
 import sys
 import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 from cryptography.fernet import Fernet
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
@@ -182,6 +185,106 @@ def test_user_api_key_is_encrypted_and_od_baseline_is_retrievable(tmp_path):
 
     store.set_user_torn_id(10, 789)
     assert store.get_user_api_keys_for_faction(456) == []
+
+
+def test_officer_member_keys_are_encrypted_and_self_submission_takes_priority(tmp_path):
+    encryption_key = Fernet.generate_key().decode("ascii")
+    database_path = tmp_path / "managed-keys.db"
+    store = ReviveDiscordStore(database_path, api_key_encryption_key=encryption_key)
+    store.managed_api_keys.save("member", 456, "GTH", 123, "Member", "manual-secret", 99)
+    with sqlite3.connect(database_path) as conn:
+        ciphertext = conn.execute("SELECT api_key_ciphertext FROM managed_api_keys").fetchone()[0]
+    assert ciphertext != "manual-secret"
+    reopened = ReviveDiscordStore(database_path, api_key_encryption_key=encryption_key)
+    assert reopened.get_user_api_key_for_torn_id(123) == "manual-secret"
+    assert reopened.get_user_api_keys_for_faction(456)[0]["api_key"] == "manual-secret"
+    reopened.set_user_torn_id(10, 123)
+    reopened.set_user_api_key(10, 123, 456, "GTH", "self-secret", "Member", 7)
+    assert reopened.get_user_api_key_for_torn_id(123) == "self-secret"
+    assert [row["api_key"] for row in reopened.get_user_api_keys_for_faction(456)] == ["self-secret"]
+    assert reopened.managed_api_keys.remove("member", 456, 123)
+    assert reopened.get_user_api_key_for_torn_id(123) == "self-secret"
+
+
+def test_managed_keys_allow_command_access_without_admin_or_pool_user_id(tmp_path, monkeypatch):
+    discord = pytest.importorskip("discord")
+    from discord.ext import commands
+    from services.discord_api_keys import DiscordApiKeys
+
+    faction = SimpleNamespace(tag="GTS", name="Saints", faction_id=456)
+    settings = SimpleNamespace(
+        list_factions=lambda: [faction], get_faction=lambda tag: faction if tag == "GTS" else None,
+        discord_guild_id=None, base_url="https://example.test", comment="Torn Intel",
+    )
+    store = ReviveDiscordStore(tmp_path / "officer.db", Fernet.generate_key().decode("ascii"))
+    gateway = SimpleNamespace(key_manager=Mock())
+    validator = Mock(return_value={"torn_user_id": 123, "user_name": "Member", "od_count": 3})
+    monkeypatch.setattr("services.discord_api_keys.validate_user_api_key", validator)
+    monkeypatch.setattr("services.discord_api_keys.validate_faction_key_identity", validator)
+    monkeypatch.setattr("services.discord_api_keys.check_faction_news_access", lambda *_: {"armorynews": False})
+
+    def interaction(guild_id=777, user_id=42):
+        return SimpleNamespace(
+            guild=SimpleNamespace(id=guild_id) if guild_id else None, user=SimpleNamespace(id=user_id),
+            permissions=SimpleNamespace(administrator=False, manage_guild=False),
+            response=SimpleNamespace(send_message=AsyncMock(), send_modal=AsyncMock(), defer=AsyncMock()),
+            followup=SimpleNamespace(send=AsyncMock()),
+            namespace=SimpleNamespace(faction="GTS"),
+        )
+
+    async def run():
+        bot = commands.Bot(command_prefix="!", intents=discord.Intents.default())
+        manager = DiscordApiKeys(bot, settings, gateway, store, Mock())
+        command = bot.tree.get_command("ti_manage_api_key")
+        assert command is not None
+        assert command.default_permissions is None
+        assert not command.get_parameter("torn_user_id").required
+        assert command.get_parameter("pool_owner").autocomplete
+        request = interaction(guild_id=999)
+        await manager.manage(request, "GTS", "add_member")
+        assert "required for member" in request.response.send_message.call_args.args[0]
+        request.response.send_message.reset_mock()
+        await manager.manage(request, "GTS", "add_member", 123)
+        modal = request.response.send_modal.call_args.args[0]
+        modal.api_key._value = "test-key-not-a-secret"
+        other_user = interaction(guild_id=999, user_id=43)
+        await modal.on_submit(other_user)
+        other_server = interaction(guild_id=777)
+        await modal.on_submit(other_server)
+        validator.assert_not_called()
+        await modal.on_submit(request)
+        validator.assert_called_once_with("test-key-not-a-secret", 123, 456, settings.base_url, settings.comment)
+        assert store.get_user_api_key_for_torn_id(123) == "test-key-not-a-secret"
+        assert "Not confirmed: armorynews" in request.followup.send.call_args.args[0]
+        validator.side_effect = ValueError("wrong owner")
+        await manager.manage(request, "GTS", "add_member", 124)
+        rejected = request.response.send_modal.call_args.args[0]
+        rejected.api_key._value = "test-key-not-a-secret"
+        await rejected.on_submit(request)
+        assert store.get_user_api_key_for_torn_id(124) is None
+        assert "could not be saved" in request.followup.send.call_args.args[0]
+        validator.side_effect = None
+        await manager.manage(request, "GTS", "add_pool")
+        pool_modal = request.response.send_modal.call_args.args[0]
+        pool_modal.api_key._value = "test-pool-not-a-secret"
+        await pool_modal.on_submit(request)
+        assert validator.call_args.args == ("test-pool-not-a-secret", None, 456, settings.base_url, settings.comment)
+        gateway.key_manager.refresh_managed_keys.assert_called_once()
+        assert store.managed_api_keys.list_keys("pool", 456)[0]["api_key"] == "test-pool-not-a-secret"
+        choices = await manager.pool_owner_autocomplete(request, "mem")
+        assert [(choice.name, choice.value) for choice in choices] == [("Member [123]", "123")]
+        await manager.manage(request, "GTS", "remove_pool")
+        assert "pool_owner suggestions" in request.response.send_message.call_args.args[0]
+        assert store.managed_api_keys.list_keys("pool", 456)
+        await manager.manage(request, "GTS", "remove_pool", pool_owner=choices[0].value)
+        assert not store.managed_api_keys.list_keys("pool", 456)
+        assert gateway.key_manager.refresh_managed_keys.call_count == 2
+        dm = interaction(guild_id=None)
+        await manager.manage(dm, "GTS", "add_pool")
+        assert "server" in dm.response.send_message.call_args.args[0]
+        await bot.close()
+
+    asyncio.run(run())
 
 
 def test_legacy_od_baseline_migration_preserves_count_but_does_not_guess_source(tmp_path):
