@@ -170,7 +170,116 @@ def test_oc_alert_command_registers(oc_watchers):
         "oc_payout", "oc_inactive", "oc_items", "oc_cpr",
     ]
     assert oc_watchers.bot.tree.get_command("ti_oc_cpr_rule") is not None
+    assert oc_watchers.bot.tree.get_command("ti_oc_cpr_table") is not None
+    assert oc_watchers.bot.tree.get_command("ti_oc_refresh") is not None
     assert "post" in [choice.value for choice in command.get_parameter("action").choices]
+
+
+def test_force_crime_refresh_checks_permissions_and_reports_failures(oc_watchers):
+    from services.crime_service import CrimeSnapshotError
+
+    watcher = oc_watchers
+    request = SimpleNamespace(
+        guild=SimpleNamespace(id=444),
+        response=SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock()),
+        followup=SimpleNamespace(send=AsyncMock()),
+    )
+    watcher.refresh_crimes = Mock(return_value=4)
+    asyncio.run(watcher.force_refresh(request, "GTS"))
+    watcher.refresh_crimes.assert_called_once_with("GTS")
+    assert "4 active slots" in request.followup.send.call_args.args[0]
+    watcher.refresh_crimes = Mock(side_effect=RuntimeError("incomplete"))
+    asyncio.run(watcher.force_refresh(request, "GTS"))
+    assert "could not" in request.followup.send.call_args.args[0]
+    watcher.refresh_crimes = Mock(side_effect=CrimeSnapshotError("Torn API error 16. Check faction API permissions."))
+    asyncio.run(watcher.force_refresh(request, "GTS"))
+    assert "Torn API error 16" in request.followup.send.call_args.args[0]
+    watcher.can_manage = lambda _: False
+    watcher.refresh_crimes.reset_mock()
+    asyncio.run(watcher.force_refresh(request, "GTS"))
+    watcher.refresh_crimes.assert_not_called()
+    assert "permission" in request.response.send_message.call_args.args[0]
+
+
+def test_force_refresh_syncs_using_valid_torn_api_query(oc_watchers, faction, tmp_path):
+    from gateways.torn_gateway import TornGateway
+    from modules.crimes.sync import CrimeSync
+    from services.crime_service import CrimeService
+    from services.database import Database
+
+    settings = SimpleNamespace(
+        database_path=tmp_path / "refresh.db", base_url="https://example.test",
+        api_key="test-key", comment="Torn Intel", request_delay=0,
+        max_retries=1, retry_backoff_base=2, get_faction=lambda _: faction,
+    )
+    http = Mock()
+
+    def respond(url, params, **_kwargs):
+        if url.endswith("/v2/faction/basic,crimes,members"):
+            if params["cat"] != "all":
+                return {"error": {"code": 21, "error": "Incorrect category"}}
+            return {
+                "crimes": [crime(9, NOW, status="Planning")],
+                "members": [member(1)],
+            }
+        if url.endswith("/torn/"):
+            return {"items": {}}
+        raise AssertionError(f"Unexpected test request: {url}")
+
+    http.get.side_effect = respond
+    logger = Mock()
+    gateway = TornGateway(http, settings, logger)
+    database = Database(settings, logger)
+    try:
+        crimes = CrimeService(gateway, logger)
+        sync = CrimeSync(Mock(database=database, logger=logger, crimes=crimes))
+        watcher = oc_watchers
+        watcher.gateway = gateway
+        watcher.refresh_crimes = lambda tag: sync.sync(mode="live", faction=tag, force=True)
+        request = SimpleNamespace(
+            guild=SimpleNamespace(id=444),
+            response=SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock()),
+            followup=SimpleNamespace(send=AsyncMock()),
+        )
+        asyncio.run(watcher.force_refresh(request, "GTS"))
+        assert "1 active slots" in request.followup.send.call_args.args[0]
+        assert [row["crime_id"] for row in sync.repo.active_slots(faction_tag="GTS")] == [9]
+        assert http.get.call_args_list[0].kwargs["params"]["cat"] == "all"
+    finally:
+        database.close()
+
+
+def test_oc_status_reports_and_clears_failed_poll(oc_watchers, faction):
+    from services.crime_service import CrimeSnapshotError
+
+    watcher = oc_watchers
+    watcher.set("oc_items", "GTS", "enabled", "1")
+
+    async def run(failure):
+        watcher.wakeups["GTS"] = asyncio.Event()
+        watcher.bot.is_closed = Mock(side_effect=[False, True])
+        watcher.poll = AsyncMock(side_effect=failure)
+        await watcher.run_faction(faction)
+
+    asyncio.run(run(CrimeSnapshotError("Torn API error 16. Check faction API permissions.")))
+    assert "Last OC poll error: Torn API error 16" in watcher.status_text("oc_items", "GTS")
+    asyncio.run(run(None))
+    assert "Last OC poll error" not in watcher.status_text("oc_items", "GTS")
+
+
+def test_oc_status_reports_and_clears_daily_delivery_error(oc_watchers, faction):
+    watcher = oc_watchers
+    watcher.set("oc_items", "GTS", "enabled", "1")
+    watcher.set("oc_items", "GTS", "hour", 0)
+    watcher.crimes.fetch_snapshot = Mock(return_value={"ok": True, "active_slots": []})
+    watcher.send_requirement_digest = AsyncMock(side_effect=RuntimeError("sensitive-detail"))
+    asyncio.run(watcher.poll(faction, now=NOW))
+    status = watcher.status_text("oc_items", "GTS")
+    assert "Last alert error: The OC operation failed (RuntimeError)" in status
+    assert "sensitive-detail" not in status
+    watcher.send_requirement_digest = AsyncMock()
+    asyncio.run(watcher.poll(faction, now=NOW))
+    assert "Last alert error" not in watcher.status_text("oc_items", "GTS")
 
 
 @pytest.mark.parametrize(("money", "items", "reward_text"), [
@@ -432,7 +541,8 @@ def test_cpr_rule_commands_persist_scope_and_enforce_permissions(oc_watchers):
     watcher = oc_watchers
     request = SimpleNamespace(
         guild=SimpleNamespace(id=444),
-        response=SimpleNamespace(send_message=AsyncMock()),
+        response=SimpleNamespace(send_message=AsyncMock(), defer=AsyncMock()),
+        followup=SimpleNamespace(send=AsyncMock()),
     )
     asyncio.run(watcher.configure_cpr_rule(request, "GTS", "set", "Best of the Lot", "Muscle", 55))
     assert watcher.repository.cpr_overrides("GTS") == [
@@ -440,7 +550,7 @@ def test_cpr_rule_commands_persist_scope_and_enforce_permissions(oc_watchers):
     ]
     assert watcher.repository.cpr_overrides("GTH") == []
     asyncio.run(watcher.configure_cpr_rule(request, "GTS", "list", "Best of the Lot", None, None))
-    text = request.response.send_message.call_args.args[0]
+    text = request.followup.send.call_args.args[0]
     assert "muscle: 60%" in text and "muscle: 55%" in text
     watcher.can_manage = lambda _: False
     asyncio.run(watcher.configure_cpr_rule(request, "GTS", "remove", "Best of the Lot", "Muscle", None))
@@ -448,6 +558,144 @@ def test_cpr_rule_commands_persist_scope_and_enforce_permissions(oc_watchers):
     watcher.can_manage = lambda _: True
     asyncio.run(watcher.configure_cpr_rule(request, "GTS", "remove", "Best of the Lot", "Muscle", None))
     assert watcher.repository.cpr_overrides("GTS") == []
+
+
+def test_cpr_table_selection_report_and_view_are_faction_scoped(oc_watchers, faction, monkeypatch):
+    watcher = oc_watchers
+    other = FactionConfig("GTH", "Other", 222, ["test-key"])
+    watcher.settings.get_faction = lambda tag: {"GTS": faction, "GTH": other}.get(tag)
+    request = post_request()
+    custom = {"best of the lot": {"tier": 2, "positions": {"muscle": 80}}}
+    fetch = AsyncMock(return_value=custom)
+    monkeypatch.setattr("services.oc_cpr_tables.fetch_table", fetch)
+
+    asyncio.run(watcher.configure_cpr_table(request, "GTS", "gth", None))
+    assert watcher.cpr_source("GTS") == "gth"
+    assert watcher.cpr_source("GTH") == "default"
+    asyncio.run(watcher.configure_cpr_table(request, "GTH", "url", "https://example.com/table.json"))
+    assert watcher.cpr_source("GTH") == "https://example.com/table.json"
+    assert watcher.cpr_source("GTS") == "gth"
+    watcher.repository.set_cpr_override("GTH", "Best of the Lot", "Muscle", 75)
+    channel = channel_mock()
+    asyncio.run(watcher.send_requirement_digest("oc_cpr", other, [active_slot()], NOW, channel=channel))
+    call = channel.send.call_args.kwargs
+    assert "75%" in call["content"] and "Custom JSON URL" in call["content"]
+    attachment = call["file"].fp.getvalue().decode("utf-8")
+    assert "muscle: 80%" in attachment and "muscle: 75%" in attachment
+    asyncio.run(watcher.configure_cpr_table(request, "GTH", "view", None))
+    assert "muscle: 80%" in request.followup.send.call_args.kwargs["file"].fp.getvalue().decode("utf-8")
+    assert fetch.await_count == 3
+
+    fetch.side_effect = ValueError("Invalid table")
+    asyncio.run(watcher.configure_cpr_table(request, "GTH", "url", "https://example.com/broken.json"))
+    assert watcher.cpr_source("GTH") == "https://example.com/table.json"
+    watcher.can_manage = lambda _: False
+    asyncio.run(watcher.configure_cpr_table(request, "GTH", "default", None))
+    assert watcher.cpr_source("GTH") == "https://example.com/table.json"
+
+
+def test_selected_bundled_table_changes_digest_and_reset_restores_default(oc_watchers, faction):
+    watcher = oc_watchers
+    request = post_request()
+    channel = channel_mock()
+    slot = active_slot(crime_name="Thou Shalt Not Steal", slot_position="Thief", checkpoint_pass_rate=65)
+    assert asyncio.run(watcher.send_requirement_digest("oc_cpr", faction, [slot], NOW, channel=channel)) == 0
+    asyncio.run(watcher.configure_cpr_table(request, "GTS", "gth", None))
+    assert asyncio.run(watcher.send_requirement_digest("oc_cpr", faction, [slot], NOW, force=True, channel=channel)) == 1
+    assert "70%" in channel.send.call_args.kwargs["content"]
+    asyncio.run(watcher.configure_cpr_table(request, "GTS", "default", None))
+    assert asyncio.run(watcher.send_requirement_digest("oc_cpr", faction, [slot], NOW, force=True, channel=channel)) == 0
+
+
+def test_failed_custom_table_does_not_mark_report_sent(oc_watchers, faction, monkeypatch):
+    watcher = oc_watchers
+    watcher.set("oc_cpr", "GTS", "table_source", "https://example.com/table.json")
+    monkeypatch.setattr("services.oc_cpr_tables.fetch_table", AsyncMock(side_effect=RuntimeError("unavailable")))
+    with pytest.raises(RuntimeError, match="unavailable"):
+        asyncio.run(watcher.send_requirement_digest("oc_cpr", faction, [active_slot()], NOW, channel=channel_mock()))
+    assert watcher.get("oc_cpr", "GTS", "last_sent") is None
+
+
+@pytest.mark.parametrize("url", [
+    "http://example.com/table.json", "https://127.0.0.1/table.json",
+    "https://[::1]/table.json", "https://user:pass@example.com/table.json",
+    "https://example.com:8443/table.json",
+])
+def test_cpr_table_rejects_unsafe_urls(url):
+    from services.oc_cpr_tables import validate_url
+
+    with pytest.raises(ValueError):
+        validate_url(url)
+
+
+def test_cpr_table_fetch_validates_response_and_blocks_redirects(monkeypatch):
+    import json
+    from services import oc_cpr_tables
+
+    class Response:
+        status = 200
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            pass
+
+        @property
+        def content(self):
+            return self
+
+        async def iter_chunked(self, size):
+            yield self.data
+
+    response = Response()
+
+    class Session:
+        def __init__(self, **kwargs):
+            self.connector = kwargs["connector"]
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            await self.connector.close()
+
+        def get(self, url, **kwargs):
+            assert kwargs["allow_redirects"] is False
+            return response
+
+    monkeypatch.setattr(oc_cpr_tables.aiohttp, "ClientSession", Session)
+    response.data = json.dumps({
+        "crimes": [{"name": "Test", "tier": 2, "roles": [{"position": "Muscle", "min_cpr": 73}]}],
+    }).encode()
+    table = asyncio.run(oc_cpr_tables.fetch_table("https://example.com/table.json"))
+    assert table["test"]["positions"]["muscle"] == 73
+    response.data = b'{"crimes":[]}'
+    with pytest.raises(ValueError):
+        asyncio.run(oc_cpr_tables.fetch_table("https://example.com/table.json"))
+    response.data = b"x" * (oc_cpr_tables.MAX_TABLE_BYTES + 1)
+    with pytest.raises(ValueError, match="limit"):
+        asyncio.run(oc_cpr_tables.fetch_table("https://example.com/table.json"))
+    response.status = 302
+    with pytest.raises(ValueError, match="redirect"):
+        asyncio.run(oc_cpr_tables.fetch_table("https://example.com/table.json"))
+
+
+def test_cpr_table_dns_rejects_private_addresses(monkeypatch):
+    from services.oc_cpr_tables import PublicResolver
+
+    async def run():
+        resolver = PublicResolver()
+        monkeypatch.setattr(resolver.resolver, "resolve", AsyncMock(return_value=[
+            {"host": "8.8.8.8"}, {"host": "192.168.1.1"},
+        ]))
+        try:
+            with pytest.raises(OSError, match="public"):
+                await resolver.resolve("example.com", 443)
+        finally:
+            await resolver.close()
+
+    asyncio.run(run())
 
 
 def test_daily_chunks_retry_only_undelivered_members(oc_watchers, faction):
@@ -479,7 +727,7 @@ def test_daily_requirements_wait_for_hour_and_failed_snapshots_are_retried(oc_wa
     watcher.crimes.fetch_snapshot = Mock(return_value={"ok": False, "error": "API unavailable"})
     asyncio.run(watcher.poll(faction, now=midnight))
     watcher.crimes.fetch_snapshot.assert_not_called()
-    with pytest.raises(RuntimeError, match="API unavailable"):
+    with pytest.raises(RuntimeError, match="invalid or incomplete OC snapshot"):
         asyncio.run(watcher.poll(faction, now=midnight + 18 * 3600))
     assert watcher.get("oc_items", "GTS", "last_sent") is None
     watcher.crimes.fetch_snapshot.return_value = {"ok": True, "active_slots": [active_slot(item_is_available=1)]}
@@ -497,7 +745,9 @@ def test_configure_member_mentions_is_saved_per_feature(oc_watchers):
     )
     channel = SimpleNamespace(
         id=555, guild=SimpleNamespace(id=444),
-        permissions_for=lambda _: SimpleNamespace(view_channel=True, send_messages=True, embed_links=True),
+        permissions_for=lambda _: SimpleNamespace(
+            view_channel=True, send_messages=True, embed_links=True, attach_files=True,
+        ),
     )
     asyncio.run(watcher.configure(request, "oc_items", "GTS", "on", channel, mention_members=False))
     assert watcher.number("oc_items", "GTS", "mention_members") == 0
@@ -519,7 +769,7 @@ def post_channel():
     channel = channel_mock()
     channel.mention = "<#555>"
     channel.permissions_for = lambda _: SimpleNamespace(
-        view_channel=True, send_messages=True, embed_links=True,
+        view_channel=True, send_messages=True, embed_links=True, attach_files=True,
     )
     return channel
 
@@ -590,6 +840,21 @@ def test_force_post_uses_one_off_channel_without_enabling_or_reconfiguring(oc_wa
     assert not channel.send.call_args.kwargs["allowed_mentions"].users
     assert watcher.get("oc_items", "GTS", "channel_id") == "111"
     assert not watcher.enabled("oc_items", "GTS")
+
+
+def test_force_post_reports_safe_torn_error_without_logs(oc_watchers):
+    watcher = oc_watchers
+    watcher.set("oc_items", "GTS", "channel_id", 555)
+    watcher.crimes.fetch_snapshot = Mock(return_value={
+        "ok": False, "error": "sensitive-detail", "error_code": 16,
+    })
+    watcher.channel = AsyncMock(return_value=post_channel())
+    request = post_request()
+    asyncio.run(watcher.configure(request, "oc_items", "GTS", "post", None))
+    message = request.followup.send.call_args.args[0]
+    assert "Torn API error 16" in message
+    assert "faction API permissions" in message
+    assert "sensitive-detail" not in message
 
 
 @pytest.mark.parametrize("failure", [
