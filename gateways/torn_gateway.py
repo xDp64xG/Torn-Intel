@@ -259,7 +259,11 @@ class TornGateway:
             if not has_more:
                 break
             if not page:
-                raise ValueError("Faction inventory pagination returned an empty page before completion.")
+                raise ValueError(
+                    "Faction inventory pagination returned an empty page before completion "
+                    f"(offset={offset}, collected={len(inventory)}, "
+                    f"total={metadata.get('total')!r}, next={bool(links.get('next')) if isinstance(links, dict) else None})."
+                )
             offset += len(page)
         else:
             raise ValueError("Faction inventory pagination exceeded the page limit.")

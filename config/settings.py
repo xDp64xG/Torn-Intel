@@ -166,6 +166,12 @@ class Settings:
         self.discord_attacks_autosync = os.environ.get(
             "TORN_DISCORD_ATTACKS_AUTOSYNC", "1"
         ).strip().lower() in ("1", "true", "yes", "on")
+        self.discord_armoury_autosync = os.environ.get(
+            "TORN_DISCORD_ARMOURY_AUTOSYNC", "0"
+        ).strip().lower() in ("1", "true", "yes", "on")
+        self.discord_armoury_sync_poll_seconds = int(
+            os.environ.get("TORN_DISCORD_ARMOURY_SYNC_POLL_SECONDS", "60")
+        )
 
     #######################################################
 

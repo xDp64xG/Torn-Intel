@@ -170,24 +170,25 @@ class ArmourySync(BaseSync):
             self.logger.error(f"TORN_FACTION_ID not set in config for faction {faction or 'default'}")
             return 0
         
-        # Get last synced timestamp for this faction
-        last_ts = self.repo.latest_timestamp(faction_id=faction_id, faction_tag=faction_tag)
-        from_timestamp = None
-        
-        if last_ts is not None:
-            from_timestamp = last_ts + 1
+        checkpoint_key = f"armoury_live_{faction_tag}"
+        from_timestamp = self._get_resume_checkpoint(checkpoint_key)
+        if from_timestamp is None:
+            from_timestamp = self.repo.latest_timestamp(faction_id=faction_id, faction_tag=faction_tag) or 0
+            self._set_resume_checkpoint(checkpoint_key, from_timestamp, note="armoury live sync watermark")
         
         total = 0
+        newest_seen = from_timestamp
         
         # Live walks forward from last timestamp
         for page in self.armoury.iter_pages(
             faction_id=faction_id,
             filters=filters,
             sort="ASC",  # Walk forward for live
-            from_timestamp=from_timestamp,
+            from_timestamp=from_timestamp or None,
             faction_tag=faction_tag,
         ):
             for parsed in page:
+                newest_seen = max(newest_seen, int(parsed["timestamp"]))
                 event_id = parsed["event_id"]
                 
                 if self.repo.exists(event_id):
@@ -201,6 +202,7 @@ class ArmourySync(BaseSync):
                 self._insert_event(parsed)
                 total += 1
         
+        self._set_resume_checkpoint(checkpoint_key, newest_seen, note="armoury live sync watermark")
         self.logger.info(f"Armoury live sync [{faction_tag}] complete. Imported {total} events.")
         return total
     

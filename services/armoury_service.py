@@ -121,16 +121,12 @@ class ArmouryService:
                 # Armoury event IDs are strings (UUIDs), not integers
                 event_id = event_id_str
                 event_ts = int(event_data.get("timestamp", 0) or 0)
+                event_timestamps.append(event_ts)
                 
                 parsed = ArmouryParser.parse(event_id, event_data, faction_id=faction_id, faction_tag=faction_tag)
                 if parsed:
                     parsed = self._apply_api_item_fallback(parsed)
                     parsed_events.append(parsed)
-                    event_timestamps.append(event_ts)
-
-            if not parsed_events:
-                yield []
-                continue
 
             yield parsed_events
 

@@ -92,7 +92,8 @@ class ArmouryGateway:
 
             response = self.http.get(url, params=params, pool=pool_name)
 
-            if not response:
+            if not isinstance(response, dict) or not response:
+                last_error = "empty or invalid response"
                 continue
 
             if "error" in response:
@@ -107,16 +108,15 @@ class ArmouryGateway:
                 if code in (2, 6, 7, 10, 16):
                     continue
 
-                # Any other API error: stop and return empty to caller.
+                # Any other API error: stop and report it to the caller.
                 break
 
-            armorynews = response.get("armorynews", {})
+            armorynews = response.get("armorynews")
             if isinstance(armorynews, dict):
                 return armorynews
+            last_error = "response did not include a valid armorynews mapping"
 
-        if last_error:
-            print(f"Armoury API error: {last_error}")
-        return {}
+        raise RuntimeError(f"Armoury API error: {last_error}")
     
     def get_armoury_items(self, faction_id, category, pool=None):
         """

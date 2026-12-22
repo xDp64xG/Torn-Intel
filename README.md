@@ -78,6 +78,8 @@ TORN_DISCORD_OC_DELAY_CHANNEL_ID=
 TORN_DISCORD_OC_DELAY_POLL_SECONDS=60
 TORN_DISCORD_ATTACKS_AUTOSYNC=1
 TORN_DISCORD_ATTACKS_POLL_SECONDS=15
+TORN_DISCORD_ARMOURY_AUTOSYNC=0
+TORN_DISCORD_ARMOURY_SYNC_POLL_SECONDS=60
 ```
 
 Notes:
@@ -1079,6 +1081,12 @@ python main.py sync armoury --mode backfill --from 1781956800 --to 1781969561
 # Continuous monitoring
 python main.py watch armoury --cooldown 10
 ```
+
+For automatic armoury-news sync while the Discord bot runs, set
+`TORN_DISCORD_ARMOURY_AUTOSYNC=1`. It checks configured factions sequentially and
+waits `TORN_DISCORD_ARMOURY_SYNC_POLL_SECONDS` (default 60 seconds) between cycles.
+This is separate from `/ti_oc_alerts` and its inventory snapshots. Live sync
+retries its last completed range after an error.
 
 **Pagination Strategy:** Armoury backfill uses **timestamp-based pagination** (same as attacks), walking backward through the complete event log. Each batch's oldest timestamp becomes the boundary (`to` parameter) for the next request, ensuring complete coverage without gaps or duplicates. Backfill now walks until API history is exhausted (or until `--from` is reached) to reduce chances of missing older gaps.
 

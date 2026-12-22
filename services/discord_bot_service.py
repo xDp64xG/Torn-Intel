@@ -90,6 +90,29 @@ ARMOURY_CATEGORY_MAP = {
 }
 
 
+async def run_armoury_sync_watcher(bot, settings, bridge, logger, timeout_seconds):
+    poll_seconds = max(5, int(getattr(settings, "discord_armoury_sync_poll_seconds", 60) or 60))
+    logger = logger or logging.getLogger(__name__)
+    while not bot.is_closed():
+        for faction in settings.list_factions():
+            tag = faction.tag
+            try:
+                result = await asyncio.to_thread(
+                    bridge.run_foreground,
+                    f"sync armoury --mode live --faction {tag}",
+                    max(60, int(timeout_seconds or 180)),
+                )
+                if not result.get("ok"):
+                    output = str(result.get("output") or "").splitlines()
+                    logger.warning(
+                        f"Discord armoury auto-sync failed for [{tag}] (exit {result.get('returncode')}): "
+                        f"{output[-1] if output else 'no output'}"
+                    )
+            except Exception as exc:
+                logger.warning(f"[{tag}] Armoury auto-sync watcher error: {type(exc).__name__}: {exc}")
+        await asyncio.sleep(poll_seconds)
+
+
 def _factions_for_member_roles(settings, roles):
     role_names = {str(getattr(role, "name", "")).casefold() for role in roles}
     return [
@@ -2243,6 +2266,7 @@ def serve_discord_bot(
     oc_delay_alert_task = None
     shoplifting_alert_task = None
     attacks_sync_task = None
+    armoury_sync_task = None
     bank_request_alert_task = None
     armoury_stock_alert_task = None
     overdose_alert_task = None
@@ -4352,7 +4376,7 @@ def serve_discord_bot(
 
     @bot.event
     async def on_ready():
-        nonlocal revive_watcher_task, revive_request_alert_task, oc_delay_alert_task, shoplifting_alert_task, attacks_sync_task, bank_request_alert_task, armoury_stock_alert_task, overdose_alert_task
+        nonlocal revive_watcher_task, revive_request_alert_task, oc_delay_alert_task, shoplifting_alert_task, attacks_sync_task, armoury_sync_task, bank_request_alert_task, armoury_stock_alert_task, overdose_alert_task
         if logger:
             logger.success(f"Discord bot logged in as {bot.user}")
             try:
@@ -4438,6 +4462,13 @@ def serve_discord_bot(
             attacks_sync_task = asyncio.create_task(attacks_sync_watcher())
             if logger:
                 logger.info("Started attacks auto-sync task (all configured factions)")
+
+        if getattr(settings, "discord_armoury_autosync", False) and (armoury_sync_task is None or armoury_sync_task.done()):
+            armoury_sync_task = asyncio.create_task(
+                run_armoury_sync_watcher(bot, settings, bridge, logger, timeout_seconds)
+            )
+            if logger:
+                logger.info("Started armoury news auto-sync task (all configured factions)")
 
     async def apply_reaction_role(payload, grant: bool):
         if payload.guild_id is None:

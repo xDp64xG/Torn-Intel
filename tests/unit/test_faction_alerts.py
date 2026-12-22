@@ -169,7 +169,7 @@ def test_gateway_inventory_rejects_incomplete_pagination(monkeypatch):
     monkeypatch.setattr(gateway, "_get_v2", lambda *_args, **_kwargs: {
         "inventory": [], "_metadata": {"total": 1},
     })
-    with pytest.raises(ValueError, match="empty page"):
+    with pytest.raises(ValueError, match=r"empty page.*offset=0, collected=0, total=1, next=None"):
         gateway.faction_inventory("temporary", pool="GTS")
 
 
