@@ -146,3 +146,43 @@ def test_inventory_cache_never_saves_partial_pages(tmp_path):
     assert [row["id"] for row in result["inventory"]] == [742, 743]
     assert gateway.faction_inventory("temporary", pool="GTS") == result
     assert gateway._get_v2.call_count == 4
+
+
+def test_inventory_cache_accepts_empty_terminal_page_when_total_is_reached(tmp_path):
+    settings = SimpleNamespace(
+        database_path=tmp_path / "cache.db", base_url="https://api.torn.com",
+        get_faction=lambda _: SimpleNamespace(faction_id=111),
+    )
+    gateway = TornGateway(Mock(), settings, Mock())
+    items = [{"id": n, "amount": 1, "loaned": None} for n in range(1, 126)]
+
+    def page(_scope, _selection, **params):
+        offset = params["offset"]
+        return {
+            "inventory": items[offset:offset + 100],
+            "_metadata": {"total": 125, "links": {"next": "stale-next-link"}},
+        }
+
+    gateway._get_v2 = Mock(side_effect=page)
+    result = gateway.faction_inventory("armor", pool="GTS")
+    assert result["inventory"] == items
+    assert gateway.faction_inventory("armor", pool="GTS") == result
+    assert [call.kwargs["offset"] for call in gateway._get_v2.call_args_list] == [0, 100, 125]
+
+
+def test_inventory_cache_rejects_empty_page_before_total_even_with_next_link(tmp_path):
+    settings = SimpleNamespace(
+        database_path=tmp_path / "cache.db", base_url="https://api.torn.com",
+        get_faction=lambda _: SimpleNamespace(faction_id=111),
+    )
+    gateway = TornGateway(Mock(), settings, Mock())
+    items = [{"id": n, "amount": 1, "loaned": None} for n in range(1, 126)]
+    gateway._get_v2 = Mock(side_effect=lambda _scope, _selection, **params: {
+        "inventory": items[params["offset"]:params["offset"] + 100],
+        "_metadata": {"total": 126, "links": {"next": "next-page"}},
+    })
+
+    for _ in range(2):
+        with pytest.raises(ValueError, match="empty page before completion"):
+            gateway.faction_inventory("armor", pool="GTS")
+    assert gateway._get_v2.call_count == 6

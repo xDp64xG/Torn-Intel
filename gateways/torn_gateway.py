@@ -259,6 +259,10 @@ class TornGateway:
             if not has_more:
                 break
             if not page:
+                # Torn can return a next link even after the reported total is exhausted.
+                total = metadata.get("total")
+                if type(total) is int and total == len(inventory):
+                    break
                 raise ValueError(
                     "Faction inventory pagination returned an empty page before completion "
                     f"(offset={offset}, collected={len(inventory)}, "
