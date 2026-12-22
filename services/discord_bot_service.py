@@ -1787,13 +1787,14 @@ class CliBridge:
         if pipe is None:
             return
 
-        for line in pipe:
-            clean = line.rstrip("\n")
-            with self._lock:
-                existing = self._jobs.get(job_id)
-                if not existing:
-                    return
-                existing.output.append(clean)
+        with pipe:
+            for line in pipe:
+                clean = line.rstrip("\n")
+                with self._lock:
+                    existing = self._jobs.get(job_id)
+                    if not existing:
+                        return
+                    existing.output.append(clean)
 
     #######################################################
 

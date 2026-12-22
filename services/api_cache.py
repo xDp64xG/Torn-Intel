@@ -6,6 +6,7 @@ import hashlib
 import json
 import sqlite3
 import time
+from contextlib import closing
 from pathlib import Path
 
 from services.instance_lock import InstanceAlreadyRunning, single_instance
@@ -14,7 +15,7 @@ from services.instance_lock import InstanceAlreadyRunning, single_instance
 class ApiCache:
     def __init__(self, database_path):
         self.database_path = Path(database_path).resolve()
-        with sqlite3.connect(self.database_path) as conn:
+        with closing(sqlite3.connect(self.database_path)) as conn, conn:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS api_response_cache (
                     cache_key TEXT PRIMARY KEY,
@@ -24,7 +25,7 @@ class ApiCache:
             """)
 
     def get(self, key, ttl):
-        with sqlite3.connect(self.database_path) as conn:
+        with closing(sqlite3.connect(self.database_path)) as conn, conn:
             row = conn.execute(
                 "SELECT payload, fetched_at FROM api_response_cache WHERE cache_key = ?", (key,),
             ).fetchone()
@@ -49,7 +50,7 @@ class ApiCache:
                     payload = fetch()
                     fetched_at = int(time.time())
                     if valid(payload):
-                        with sqlite3.connect(self.database_path) as conn:
+                        with closing(sqlite3.connect(self.database_path)) as conn, conn:
                             conn.execute(
                                 "INSERT OR REPLACE INTO api_response_cache VALUES (?, ?, ?)",
                                 (key, fetched_at, json.dumps(payload)),

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 import time
+from contextlib import closing
 from pathlib import Path
 
 from cryptography.fernet import Fernet, InvalidToken
@@ -13,7 +14,7 @@ class ManagedApiKeyStore:
     def __init__(self, database_path, encryption_key):
         self.database_path = Path(database_path)
         self.encryption_key = str(encryption_key or "").strip()
-        with sqlite3.connect(self.database_path) as conn:
+        with closing(sqlite3.connect(self.database_path)) as conn, conn:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS managed_api_keys (
                     kind TEXT NOT NULL CHECK (kind IN ('member', 'pool')),
@@ -40,7 +41,7 @@ class ManagedApiKeyStore:
         if kind not in ("member", "pool"):
             raise ValueError("Invalid managed API-key type.")
         ciphertext = self.cipher().encrypt(api_key.encode("utf-8")).decode("ascii")
-        with sqlite3.connect(self.database_path) as conn:
+        with closing(sqlite3.connect(self.database_path)) as conn, conn:
             conn.execute("""
                 INSERT INTO managed_api_keys VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(kind, faction_id, torn_user_id) DO UPDATE SET
@@ -53,7 +54,7 @@ class ManagedApiKeyStore:
     def remove(self, kind, faction_id, torn_user_id):
         if kind not in ("member", "pool"):
             raise ValueError("Invalid managed API-key type.")
-        with sqlite3.connect(self.database_path) as conn:
+        with closing(sqlite3.connect(self.database_path)) as conn, conn:
             cursor = conn.execute(
                 "DELETE FROM managed_api_keys WHERE kind = ? AND faction_id = ? AND torn_user_id = ?",
                 (kind, int(faction_id), int(torn_user_id)),
@@ -61,7 +62,7 @@ class ManagedApiKeyStore:
             return cursor.rowcount > 0
 
     def list_pool_owners(self, faction_id):
-        with sqlite3.connect(self.database_path) as conn:
+        with closing(sqlite3.connect(self.database_path)) as conn, conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(
                 "SELECT torn_user_id, user_name FROM managed_api_keys "
@@ -82,7 +83,7 @@ class ManagedApiKeyStore:
             query += " AND torn_user_id = ?"
             params.append(int(torn_user_id))
         query += " ORDER BY updated_at DESC, rowid DESC"
-        with sqlite3.connect(self.database_path) as conn:
+        with closing(sqlite3.connect(self.database_path)) as conn, conn:
             conn.row_factory = sqlite3.Row
             rows = conn.execute(query, params).fetchall()
         if not rows:
