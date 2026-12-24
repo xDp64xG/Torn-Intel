@@ -9,7 +9,9 @@ const root = path.resolve(__dirname, '..', '..');
 const script = fs.readFileSync(path.join(root, 'scripts', 'tampermonkey', 'Torn OC CRP Fit.user.js'), 'utf8');
 const currentTable = JSON.parse(fs.readFileSync(path.join(root, 'data', 'oc_crp_table.json'), 'utf8'));
 const newNames = ['Disorderly Conduct', 'Earn Your Stripes'];
-const oldTable = { crimes: currentTable.crimes.filter(crime => !newNames.includes(crime.name)) };
+const oldTable = { crimes: currentTable.crimes.filter(crime =>
+  ![...newNames, 'Caught in the Crossfire'].includes(crime.name)
+) };
 
 function harness(start = false, profile = 'GTS') {
   const storage = new Map([['gts_crp_table_cache_2_GTS', JSON.stringify(oldTable)]]);
@@ -47,6 +49,7 @@ function harness(start = false, profile = 'GTS') {
       collectSlots = () => slots;
       drawHighlights = () => {};
       renderPanel = () => {};
+      updateRequirements = () => {};
     }
   };
   ${start ? '' : 'return;'}
@@ -94,6 +97,91 @@ async function newJsonCrimesAreHighlightedDespiteAnOldCache() {
   h.api.scan();
   assert.strictEqual(h.api.highlights().length, 2);
   assert(h.api.highlights().every(entry => ['crp-best', 'crp-ok'].includes(entry.kind)));
+}
+
+async function unknownWeightsLoadAndCrossfireRolesUseTheirCprRequirements() {
+  for (const profile of ['GTS', 'GTH']) {
+    const h = harness(false, profile);
+    const pending = h.api.loadTable();
+    const data = profile === 'GTS' ? currentTable :
+      JSON.parse(fs.readFileSync(path.join(root, 'data', 'oc_crp_table_gth.json'), 'utf8'));
+    reply(h.requests[0], data);
+    await pending;
+    assert.strictEqual(h.api.status(), '');
+    const title = { children: [], textContent: 'Caught in the Crossfire' };
+    const card = {
+      textContent: title.textContent,
+      querySelector: () => null,
+      querySelectorAll: selector => selector === 'a[href]' ? [] : [title]
+    };
+    const crime = h.api.crimeIn(card);
+    assert(crime, `${profile} should load Crossfire despite unknown weights`);
+    const slots = ['Enforcer', 'Sniper', 'Sniper', 'Assassin', 'Assassin'].map((role, index) => ({
+      textContent: `${role} Join ${index === 0 ? 69 : 70}%`,
+      className: 'waitingJoin_test',
+      querySelector: selector => selector.includes('successChance')
+        ? { textContent: `${index === 0 ? 69 : 70}%` } : null,
+      querySelectorAll: () => [{ children: [], textContent: role }]
+    }));
+    const results = [];
+    h.api.collectCardSlots(results, card, crime, slots);
+    assert.deepStrictEqual(results.map(entry => entry.role.position),
+      ['Enforcer', 'Sniper #1', 'Sniper #2', 'Assassin #1', 'Assassin #2']);
+    h.api.useSlots(results);
+    h.context.location.hash = '#/tab=crimes';
+    h.api.scan();
+    assert.strictEqual(h.api.highlights().find(entry => entry.slot === slots[0]).kind, 'crp-low');
+    assert(h.api.highlights().filter(entry => entry.slot !== slots[0])
+      .every(entry => ['crp-best', 'crp-ok'].includes(entry.kind)));
+  }
+}
+
+async function unknownWeightsAreDisplayedAndRankedSeparatelyFromZero() {
+  const h = harness();
+  const pending = h.api.loadTable();
+  reply(h.requests[0], currentTable);
+  await pending;
+  const unknown = {
+    crime: { name: 'Unknown weight' }, role: { position: 'A', weight: null, min_cpr: 70 },
+    slot: { querySelectorAll: () => [] }, level: 7, cpr: 80, occupied: false
+  };
+  const zero = {
+    crime: { name: 'Zero weight' }, role: { position: 'B', weight: 0, min_cpr: 70 },
+    slot: { querySelectorAll: () => [] }, level: 7, cpr: 70, occupied: false
+  };
+  h.api.useSlots([unknown, zero]);
+  h.context.location.hash = '#/tab=crimes';
+  h.api.scan();
+  assert.strictEqual(h.api.highlights()[0].slot, zero.slot, 'known zero must rank above unknown weight');
+
+  const panel = {
+    style: {}, classList: { toggle: () => {} },
+    querySelector: () => ({ addEventListener: () => {} })
+  };
+  h.context.document.getElementById = id => id === 'crp-panel' ? panel : null;
+  h.api.renderPanel([unknown], [unknown]);
+  assert.match(panel.innerHTML, /weight unknown/i);
+  assert.doesNotMatch(panel.innerHTML, /weight 0\.0%/);
+}
+
+async function invalidWeightsStillRejectRemoteTables() {
+  for (const weight of [-1, '0.5', undefined]) {
+    const h = harness();
+    const pending = h.api.loadTable();
+    reply(h.requests[0], {
+      crimes: [{ name: 'Invalid', tier: 7, roles: [{ position: 'Role', weight, min_cpr: 70 }] }]
+    });
+    await pending;
+    assert.match(h.api.status(), /Refresh failed/);
+    assert(h.api.names().includes('best of the lot'));
+  }
+}
+
+function userscriptUpdatesUseDeveloperBranch() {
+  for (const field of ['updateURL', 'downloadURL']) {
+    const line = script.split('\n').find(value => value.includes(`@${field}`)) || '';
+    assert.match(line, new RegExp(`@${field}\\s+https://raw\\.githubusercontent\\.com/xDp64xG/Torn-Intel/developer/`));
+  }
 }
 
 async function publishedShipHappensCanBeLoaded() {
@@ -267,7 +355,11 @@ async function openPagesRefreshHourlyWithoutPollingOtherTabs() {
 
 (async () => {
   const tests = [
+    userscriptUpdatesUseDeveloperBranch,
     newJsonCrimesAreHighlightedDespiteAnOldCache,
+    unknownWeightsLoadAndCrossfireRolesUseTheirCprRequirements,
+    unknownWeightsAreDisplayedAndRankedSeparatelyFromZero,
+    invalidWeightsStillRejectRemoteTables,
     publishedShipHappensCanBeLoaded,
     futureCrimeNamesNeedNoScriptChangesAndRequestsAreDeduplicated,
     oldProfileResponsesCannotReplaceTheSelectedTable,

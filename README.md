@@ -1470,21 +1470,26 @@ Crimes command output is colorized in terminal for faster scanning (`search`, `o
 
 ### OC CRP Fit userscript
 
-Install or update `scripts/tampermonkey/Torn OC CRP Fit.user.js` (version 1.8.0).
+Install or update the [OC CRP Fit userscript](https://raw.githubusercontent.com/xDp64xG/Torn-Intel/developer/scripts/tampermonkey/Torn%20OC%20CRP%20Fit.user.js) (version 1.8.2).
+Existing installations pointing to `main` must install this developer-branch URL once
+to receive future developer updates.
 On the faction crimes page, choose GTS or GTH in the always-visible table
 selector; the choice is remembered. The tables load from the repository's raw
 GitHub JSON files, and refresh hourly while the OC tab is open. A custom JSON URL
 can also be set using the URL button or Tampermonkey menu (the URL's host must
 be permitted by the userscript manager). New crimes and roles in the selected
 JSON are picked up without a userscript update.
+Roles with unknown weights remain eligible based on CPR, show an unknown weight,
+and rank below known weights at the same eligibility, availability, and tier.
 The last valid table for that source is shown immediately. If loading fails,
 the panel reports the error and uses only that source's saved table, if any;
 otherwise no roles are evaluated. The Tampermonkey **Refresh CRP table** menu
 command retries immediately.
 Card detection uses Torn's actual slot headers, so role words in crime
 descriptions do not hide occupied/planning slots on desktop or mobile.
-Slot outlines show eligibility, and the required CPR appears below the Weight
-value when a Weight box is present.
+Slot outlines show eligibility. Each role shows your CPR versus the required
+CPR, with a below, meets, or unknown status. It appears below the Weight value
+when available, or in a small box below the role otherwise.
 
 Run its regression checks with `node tests/unit/test_oc_crp_fit.js`.
 For the DOM regression, serve `tests/unit/test_oc_crp_fit_dom.html` at

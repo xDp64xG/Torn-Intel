@@ -2,7 +2,7 @@
 // @name         Torn OC CRP Fit
 // @namespace    http://tampermonkey.net/
 // @author       JeffBezas
-// @version      1.8.0
+// @version      1.8.2
 // @description  Highlights the organised crime slots that best fit your CPR, using the faction CRP/weight table.
 // @match        https://www.torn.com/factions.php*
 // @grant        GM_registerMenuCommand
@@ -13,8 +13,8 @@
 // @homepageURL  https://github.com/xDp64xG/Torn-Intel
 // @supportURL   https://github.com/xDp64xG/Torn-Intel/issues
 // @connect      raw.githubusercontent.com
-// @updateURL    https://raw.githubusercontent.com/xDp64xG/Torn-Intel/main/scripts/tampermonkey/Torn%20OC%20CRP%20Fit.user.js
-// @downloadURL  https://raw.githubusercontent.com/xDp64xG/Torn-Intel/main/scripts/tampermonkey/Torn%20OC%20CRP%20Fit.user.js
+// @updateURL    https://raw.githubusercontent.com/xDp64xG/Torn-Intel/developer/scripts/tampermonkey/Torn%20OC%20CRP%20Fit.user.js
+// @downloadURL  https://raw.githubusercontent.com/xDp64xG/Torn-Intel/developer/scripts/tampermonkey/Torn%20OC%20CRP%20Fit.user.js
 // ==/UserScript==
 
 (function () {
@@ -68,6 +68,10 @@
     #crp-overlay .crp-ok { border: 2px solid #8bc34a; }
     #crp-overlay .crp-low { border: 2px dashed #e53935; background: rgba(229,57,53,0.10); }
     .crp-requirement { display: block; font-size: 10px; line-height: 12px; }
+    .crp-requirement-board {
+      padding: 3px 4px; background: #292929; color: #eee; border: 1px solid #555;
+      border-radius: 3px;
+    }
     #crp-panel {
       position: fixed; right: max(12px, env(safe-area-inset-right));
       bottom: max(12px, env(safe-area-inset-bottom)); z-index: 2147483647;
@@ -219,7 +223,7 @@
         Array.isArray(crime.roles) && crime.roles.length && crime.roles.every(role =>
           typeof role.position === 'string' && role.position.trim() &&
           Number.isFinite(role.min_cpr) && role.min_cpr >= 0 && role.min_cpr <= 100 &&
-          Number.isFinite(role.weight) && role.weight >= 0
+          (role.weight === null || (Number.isFinite(role.weight) && role.weight >= 0))
         )
       );
       return valid ? data : null;
@@ -420,10 +424,16 @@
   // Torn renders your pass rate for the position in the slot header.
   function readCpr(slot) {
     const chance = slot.querySelector('[class*="successChance"]');
-    const weight = chance ? null : weightValue(slot);
-    const text = chance ? chance.textContent : weight
-      ? slot.textContent.replace(weight.parentElement.textContent, '')
-      : slot.textContent;
+    let text;
+    if (chance) {
+      text = chance.textContent;
+    } else {
+      const copy = slot.cloneNode(true);
+      copy.querySelectorAll('.crp-requirement').forEach(element => element.remove());
+      const weight = weightValue(copy);
+      if (weight) weight.parentElement.remove();
+      text = copy.textContent;
+    }
     const match = text.match(/(\d{1,3})\s*%/) || (chance && text.match(/(\d{1,3})/));
     if (match) return parseInt(match[1], 10);
     return manualCpr || null;
@@ -554,14 +564,25 @@
     const current = new Set();
     entries.forEach(entry => {
       const value = weightValue(entry.slot);
-      if (!value) return;
-      let requirement = value.querySelector('.crp-requirement');
+      const header = entry.slot.querySelector(SLOT_HEADERS);
+      const roleLabel = header ? null : leafElements(entry.slot).find(element =>
+        basePosition(element.textContent) === basePosition(entry.role.position)
+      );
+      if (!value && !header && !roleLabel) return;
+      let requirement = entry.slot.querySelector('.crp-requirement');
       if (!requirement) {
         requirement = document.createElement('span');
         requirement.className = 'crp-requirement';
-        value.appendChild(requirement);
       }
-      const text = `CPR needed: ${entry.role.min_cpr}`;
+      const anchor = header || roleLabel;
+      if (value) {
+        if (requirement.parentElement !== value) value.appendChild(requirement);
+      } else if (requirement.previousElementSibling !== anchor) {
+        anchor.parentElement.insertBefore(requirement, anchor.nextSibling);
+      }
+      requirement.classList.toggle('crp-requirement-board', !value);
+      const status = entry.cpr === null ? 'unknown' : entry.eligible ? 'meets' : 'below';
+      const text = `CPR: ${entry.cpr === null ? '?' : `${entry.cpr}%`} / ${entry.role.min_cpr}% (${status})`;
       if (requirement.textContent !== text) requirement.textContent = text;
       current.add(requirement);
     });
@@ -619,7 +640,7 @@
         b.eligible - a.eligible ||
         a.occupied - b.occupied ||
         b.level - a.level ||
-        b.role.weight - a.role.weight ||
+        (b.role.weight ?? -1) - (a.role.weight ?? -1) ||
         b.cpr - a.cpr
     );
     const best = evaluated.filter(e => e.eligible).slice(0, 8);
@@ -652,7 +673,7 @@
             : e.crime.name;
           return `<li><b>${crimeName}</b> (L${e.level}) — ${e.role.position} ` +
           `<span class="crp-muted">[${e.memberName || (e.occupied ? 'occupied' : 'open')}]</span><br>` +
-          `<span class="crp-muted">CPR ${e.cpr ?? '?'} / need ${e.role.min_cpr} · weight ${(e.role.weight * 100).toFixed(1)}%</span></li>`;
+          `<span class="crp-muted">CPR ${e.cpr ?? '?'} / need ${e.role.min_cpr} · weight ${e.role.weight === null ? 'unknown' : `${(e.role.weight * 100).toFixed(1)}%`}</span></li>`;
         }
       )
       .join('');

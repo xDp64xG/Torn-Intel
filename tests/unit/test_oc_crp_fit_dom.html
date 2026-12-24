@@ -19,6 +19,7 @@
     const cards = [
       { name: 'Earn Your Stripes', tier: 4, roles: ['Muscle', 'Cat Burglar', 'Hunter', 'Picklock'], cpr: [83, 80, 85, 75] },
       { name: 'Disorderly Conduct', tier: 2, roles: ['Arsonist', 'Looter', 'Muscle', 'Vandal'] },
+      { name: 'Caught in the Crossfire', tier: 7, roles: ['Enforcer', 'Sniper', 'Sniper', 'Assassin', 'Assassin'], cpr: [69, 70, 0, 80, null] },
       { name: 'Best of the Lot', tier: 2, roles: ['Muscle'], open: true }
     ];
     document.getElementById('faction-crimes-root').innerHTML = cards.map(crime => `
@@ -36,11 +37,11 @@
           <div data-fixture-slot data-crime="${crime.name}" data-role="${role}" class="wrapper___test ${crime.open ? 'waitingJoin___test' : 'successGreen___test'}">
             <button class="slotHeader___test" type="button">
               <span class="title___test">${role}</span>
-              ${crime.name === 'Disorderly Conduct' && index === 0 ? '' :
+              ${(crime.name === 'Disorderly Conduct' && index === 0) || (crime.cpr && crime.cpr[index] === null) ? '' :
                 `<div class="successChance___test">${crime.cpr ? crime.cpr[index] : 80 + index}</div>`}
             </button>
             <div class="slotBody___test">
-              ${crime.name === 'Disorderly Conduct' && index === 3 ? '' :
+              ${(crime.name === 'Disorderly Conduct' && index === 3) || crime.name === 'Caught in the Crossfire' ? '' :
                 '<div class="weight"><span class="label">Weight</span><span class="value">31.3%</span></div>'}
               ${crime.open ? 'Join' : `
                 <div class="badge___test">
@@ -54,8 +55,7 @@
         `).join('')}</div>
       </div>
     `).join('');
-    window.GM_getValue = (key, fallback) => key === 'gts_crp_table_profile' ? 'GTS' :
-      key === 'gts_crp_manual_cpr' ? 80 : fallback;
+    window.GM_getValue = (key, fallback) => key === 'gts_crp_table_profile' ? 'GTS' : fallback;
     window.GM_setValue = () => {};
     window.GM_registerMenuCommand = () => {};
     window.GM_xmlhttpRequest = options => {
@@ -87,30 +87,43 @@
         );
       };
       const matchedSlots = slots.filter(roleFor);
+      const crossfireSlots = slots.filter(slot => slot.dataset.crime === 'Caught in the Crossfire');
       const requirementsMatch = slots.every(slot => {
         const value = slot.querySelector('.weight .value');
         const role = roleFor(slot);
-        if (!value || !role) return !slot.querySelector('.crp-requirement');
-        const requirement = value.querySelector('.crp-requirement');
+        if (!role) return !slot.querySelector('.crp-requirement');
+        const chance = slot.querySelector('[class*="successChance"]');
+        const cpr = chance ? Number(chance.textContent) : null;
+        const status = cpr === null ? 'unknown' : cpr < role.min_cpr ? 'below' : 'meets';
+        const requirement = slot.querySelector('.crp-requirement');
+        if (!requirement || slot.querySelectorAll('.crp-requirement').length !== 1 ||
+          requirement.textContent !== `CPR: ${cpr === null ? '?' : `${cpr}%`} / ${role.min_cpr}% (${status})`) {
+          return false;
+        }
+        if (!value) {
+          const header = slot.querySelector('[class*="slotHeader"]');
+          return requirement.previousElementSibling === header &&
+            requirement.getBoundingClientRect().top >= header.getBoundingClientRect().bottom;
+        }
         const range = document.createRange();
         range.selectNode(value.firstChild);
-        return value.firstChild.textContent === '31.3%' &&
-          value.querySelectorAll('.crp-requirement').length === 1 &&
-          requirement.textContent === `CPR needed: ${role.min_cpr}` &&
+        return value.firstChild.textContent === '31.3%' && requirement.parentElement === value &&
           requirement.getBoundingClientRect().top >= range.getBoundingClientRect().bottom;
       });
       checks.push({
         client,
-        passed: requirementsMatch && !document.querySelector('#crp-overlay .crp-badge') &&
-          boxes.length === matchedSlots.length && boxes.every(box =>
-          box.classList.contains('crp-best') || box.classList.contains('crp-ok')
-        ) && matchedSlots.every(slot => {
+        passed: crossfireSlots.length === 5 && crossfireSlots.every(roleFor) &&
+          requirementsMatch && !document.querySelector('#crp-overlay .crp-badge') &&
+          boxes.length === matchedSlots.length && matchedSlots.every(slot => {
           const rect = slot.getBoundingClientRect();
           return boxes.some(box =>
             Math.abs(parseFloat(box.style.top) - (rect.top + scrollY)) < 1 &&
             Math.abs(parseFloat(box.style.left) - (rect.left + scrollX)) < 1 &&
             Math.abs(parseFloat(box.style.width) - rect.width) < 1 &&
-            Math.abs(parseFloat(box.style.height) - rect.height) < 1
+            Math.abs(parseFloat(box.style.height) - rect.height) < 1 &&
+            (slot.querySelector('.crp-requirement').textContent.endsWith('(meets)')
+              ? box.classList.contains('crp-best') || box.classList.contains('crp-ok')
+              : box.classList.contains('crp-low'))
           );
         }),
         expected: matchedSlots.length,
@@ -128,21 +141,33 @@
         value.innerHTML = '31.3%';
         setTimeout(() => {
           checkHighlights('rerendered weight');
-          const select = document.querySelector('#crp-panel select');
-          select.value = 'GTH';
-          select.dispatchEvent(new Event('change'));
+          const crossfire = document.querySelector('[data-crime="Caught in the Crossfire"]');
+          crossfire.querySelector('[class*="successChance"]').textContent = '70';
+          crossfire.querySelector('[class*="slotBody"]').insertAdjacentHTML(
+            'afterbegin', '<div class="weight"><span class="label">Weight</span><span class="value">31.3%</span></div>'
+          );
           setTimeout(() => {
-            checkHighlights('updated table');
-            location.hash = '#/tab=other';
+            checkHighlights('weight added and CPR changed');
+            crossfire.querySelector('.weight').remove();
             setTimeout(() => {
-              checks.push({
-                client: 'cleanup',
-                passed: !document.querySelector('.crp-requirement') && !document.querySelector('.crp-box')
-              });
-              const passed = checks.every(check => check.passed);
-              document.getElementById('test-results').textContent =
-                `${passed ? 'PASS' : 'FAIL'}\n${JSON.stringify(checks, null, 2)}`;
-              document.title = `${passed ? 'PASS' : 'FAIL'} OC CRP Fit DOM regression`;
+              checkHighlights('weight removed');
+              const select = document.querySelector('#crp-panel select');
+              select.value = 'GTH';
+              select.dispatchEvent(new Event('change'));
+              setTimeout(() => {
+                checkHighlights('updated table');
+                location.hash = '#/tab=other';
+                setTimeout(() => {
+                  checks.push({
+                    client: 'cleanup',
+                    passed: !document.querySelector('.crp-requirement') && !document.querySelector('.crp-box')
+                  });
+                  const passed = checks.every(check => check.passed);
+                  document.getElementById('test-results').textContent =
+                    `${passed ? 'PASS' : 'FAIL'}\n${JSON.stringify(checks, null, 2)}`;
+                  document.title = `${passed ? 'PASS' : 'FAIL'} OC CRP Fit DOM regression`;
+                }, 1500);
+              }, 1500);
             }, 1500);
           }, 1500);
         }, 1500);
