@@ -651,6 +651,37 @@
       ]
     },
     {
+      "name": "Caught in the Crossfire",
+      "tier": 7,
+      "roles": [
+        {
+          "position": "Enforcer",
+          "weight": null,
+          "min_cpr": 70
+        },
+        {
+          "position": "Sniper #1",
+          "weight": null,
+          "min_cpr": 70
+        },
+        {
+          "position": "Sniper #2",
+          "weight": null,
+          "min_cpr": 70
+        },
+        {
+          "position": "Assassin #1",
+          "weight": null,
+          "min_cpr": 70
+        },
+        {
+          "position": "Assassin #2",
+          "weight": null,
+          "min_cpr": 70
+        }
+      ]
+    },
+    {
       "name": "Break the Bank",
       "tier": 8,
       "success_chance": 0.6549,

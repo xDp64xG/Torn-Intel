@@ -537,6 +537,22 @@ def test_cpr_digest_uses_faction_specific_table(oc_watchers):
     assert cpr_issues([slot], load_crp_table(crp_table_path("GTH")), [])[0]["min_cpr"] == 70
 
 
+@pytest.mark.parametrize("tag", ["GTS", "GTH"])
+def test_crossfire_cpr_requirements_apply_to_each_role(tag):
+    from modules.crimes.requirements import crp_table_path, load_crp_table
+    from services.oc_watchers import cpr_issues
+
+    table = load_crp_table(crp_table_path(tag))
+    slots = [
+        active_slot(i, crime_name="Caught in the Crossfire", slot_position=position, checkpoint_pass_rate=69)
+        for i, position in enumerate(("Enforcer", "Sniper #1", "Sniper #2", "Assassin #1", "Assassin #2"), 1)
+    ]
+    assert [issue["min_cpr"] for issue in cpr_issues(slots, table, [])] == [70] * 5
+    for slot in slots:
+        slot["checkpoint_pass_rate"] = 70
+    assert cpr_issues(slots, table, []) == []
+
+
 def test_cpr_rule_commands_persist_scope_and_enforce_permissions(oc_watchers):
     watcher = oc_watchers
     request = SimpleNamespace(
