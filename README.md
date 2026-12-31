@@ -33,6 +33,7 @@ Multiple keys are recommended. The system automatically rotates through them and
 API requests use `comment=Torn Intel` so Torn's API-key usage log identifies the bot.
 The space is URL-encoded automatically. `TORN_COMMENT` can supply a custom audit
 label; the old `TornAPI` and `TornIntel` labels are upgraded to `Torn Intel`.
+The bank APR request uses `comment=TornIntel`.
 
 ### 3. Run your first sync
 
@@ -165,6 +166,8 @@ Discord commands:
 - Slash: `/add` link your Discord user to your Torn player ID. Omit `user_id` to search configured faction rosters for one exact display-name match; supply `user_id` manually if no unique match is found.
 - Slash: `/ti_withdraw` request a vault withdrawal; faction is determined by the caller's `Saints` or `Spartan` role, and the request alerts that faction role plus `TORN_DISCORD_BANKER_ROLE`.
 - Slash: `/ti_bank_channel` configure a shared bank channel or a separate channel for a faction.
+- Slash: `/bankapr rates` shows current bank rates; add `balance` for an unmodified estimate on up to $2 billion. `/bankapr calculate` compares no perks, the Torn City Investments (TCI) stock benefit, bank interest merits, and both together. Set `merit_levels` from 0 to 10 (default 10); these are hypothetical scenarios, not detected account perks. Each merit level increases the base rate by 5%, TCI increases it by 10%, and the two bonuses multiply. Estimates use simple APR over a 365-day year and assume 30-day months; they exclude other bonuses and rounding.
+- Slash: `/bankapr channel` sets or views the dedicated APR alert channel, or disables alerts with `disable:true` (Manage Channels permission required). The first check establishes a baseline without posting; subsequent checks run hourly and post rate changes. The channel and baseline survive restarts, and a failed post is retried at the next check. Only one shared APR channel is configured per bot.
 - Slash: `/revive` and `/r` request a revive for a target Torn ID after hospital-status API validation.
 - Slash: `/ti_revive_active` list active revive requests.
 - Slash: `/ti_revive_cancel` cancel your pending revive request.
@@ -172,7 +175,7 @@ Discord commands:
 - Slash: `/ti_revive_channel` set or view the active revive channel.
 - Slash: `/ti_oc_delay_channel` set or view the OC delay alert channel.
 - Slash: `/ti_shoplifting` start, update, stop, test, explain, or view shoplifting alerts per area, with per-area trigger and security filters.
-- Slash: `/ti_retal` enable or disable per-faction retal tracking, choose all/ranked-war attacks, set its alert channel and an optional role to mention.
+- Slash: `/ti_retal` enable or disable per-faction retal tracking for successful incoming attacks (not assists or losses), choose all/ranked-war attacks, set its alert channel and an optional role to mention.
 - Slash: `/ti_chain_saver` enable or disable per-faction chain warnings, configure timer thresholds, and select a role to mention.
 - Slash: `/ti_oc_alerts` per-faction payout reminders, inactivity pings, missing-item pings, and daily CPR officer reports.
 - Slash: `/ti_oc_cpr_rule` list, set, or remove per-faction crime/role CPR overrides for Discord alerts.

@@ -132,6 +132,18 @@ def test_pending_retals_are_deduplicated_and_survive_restart(repository, faction
     assert reopened.notifications("GTS")[0]["attack_id"] == "1"
 
 
+@pytest.mark.parametrize("result", ["Assist", "Lost", "Stalemate", "Escape", "", "Unknown"])
+def test_unsuccessful_or_assisting_attacks_do_not_create_retals(repository, faction, result):
+    tracker_for(repository, [attack(result=result)]).check(faction, "all", 990, 1010, 990)
+    assert rows(repository) == []
+
+
+@pytest.mark.parametrize("result", ["Attacked", "Mugged", "Hospitalized", "Special"])
+def test_successful_incoming_attacks_create_retals(repository, faction, result):
+    tracker_for(repository, [attack(result=result)]).check(faction, "all", 990, 1010, 990)
+    assert len(rows(repository)) == 1
+
+
 @pytest.mark.parametrize("include_abroad,overseas,expected", [
     (True, 1, 1), (False, 1, 0), (False, "1", 0), (False, 0, 1), (False, None, 1),
 ])

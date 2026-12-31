@@ -32,6 +32,7 @@ def test_discord_bot_registers_shoplifting_slash_command(monkeypatch, tmp_path):
     assert captured["bot"].tree.get_command("ti_shoplifting") is not None
     assert captured["bot"].tree.get_command("ti_retal") is not None
     assert captured["bot"].tree.get_command("ti_chain_saver") is not None
+    assert captured["bot"].tree.get_command("bankapr") is not None
 
 
 @pytest.fixture

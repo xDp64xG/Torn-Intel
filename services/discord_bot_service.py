@@ -2342,6 +2342,7 @@ def serve_discord_bot(
         )
 
     from services.discord_faction_watchers import DiscordFactionWatchers
+    from services.discord_bank_apr import DiscordBankApr
     from services.discord_api_keys import DiscordApiKeys, news_access_text
     from services.discord_oc_watchers import DiscordOcWatchers
     from services.discord_weapon_donations import DiscordWeaponDonations
@@ -2357,6 +2358,7 @@ def serve_discord_bot(
     faction_watchers = DiscordFactionWatchers(
         bot, settings, gateway, revive_store, can_manage_alert_channels, logger,
     )
+    bank_apr = DiscordBankApr(bot, gateway, revive_store, can_manage_alert_channels, logger)
     DiscordApiKeys(bot, settings, gateway, revive_store, logger or logging.getLogger(__name__))
     oc_watchers = DiscordOcWatchers(
         bot, settings, gateway, revive_store, can_manage_alert_channels, logger,
@@ -4455,6 +4457,7 @@ def serve_discord_bot(
                 logger.info("Started shoplifting alert watcher task")
 
         faction_watchers.start()
+        bank_apr.start()
         oc_watchers.start()
         revive_contracts.start(monitor_logs=False)
 

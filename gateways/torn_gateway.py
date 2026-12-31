@@ -188,6 +188,9 @@ class TornGateway:
     def user_profile(self, user_id, pool="default"):
         return self._get_v1("user", "profile", resource_id=int(user_id), pool=pool)
 
+    def torn_bank(self, pool="ALL"):
+        return self._get_v1("torn", "bank", pool=pool, comment="TornIntel")
+
     def faction_basic(self, pool="default", timestamp=None):
 
         return self._get_v1(

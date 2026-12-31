@@ -105,6 +105,7 @@ class RetalTracker:
             if (
                 attack["defender_faction"] == faction.faction_id
                 and attack["attacker_faction"] != faction.faction_id
+                and attack["result"] in WINNING_RESULTS
                 and attack["attacker_id"] > 0
                 and attack["attacker_name"].strip()
                 and not attack["stealthed"]
