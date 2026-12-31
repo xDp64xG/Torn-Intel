@@ -114,7 +114,7 @@ def test_alerts_compare_durable_baseline_and_retry_failed_posts(watcher):
         service = watcher.service
         await service.poll()
         await service.poll()
-        watcher.channel.send.assert_not_awaited()
+        assert watcher.channel.send.await_count == 1
         restarted = DiscordBankApr(
             commands.Bot(command_prefix="!", intents=discord.Intents.none()),
             watcher.gateway, watcher.store, lambda _: True,
@@ -128,10 +128,35 @@ def test_alerts_compare_durable_baseline_and_retry_failed_posts(watcher):
         watcher.channel.send.side_effect = None
         await restarted.poll()
         await restarted.poll()
-        assert watcher.channel.send.await_count == 2
+        assert watcher.channel.send.await_count == 3
         embed = watcher.channel.send.await_args.kwargs["embed"]
         assert "Was 48.97%" in embed.fields[-1].value
         assert json.loads(watcher.store.get_setting("bank_apr_rates"))["3m"] == 50
+
+    asyncio.run(run())
+
+
+def test_existing_baseline_posts_once_after_upgrade(watcher):
+    async def run():
+        watcher.store.set_setting("bank_apr_rates", json.dumps(RATES))
+        await watcher.service.poll()
+        await watcher.service.poll()
+        assert watcher.channel.send.await_count == 1
+        assert watcher.channel.send.await_args.kwargs["embed"].fields[-1].name == "3m - 48.97% APR - Best"
+
+    asyncio.run(run())
+
+
+def test_initial_post_is_retried_after_delivery_failure(watcher):
+    async def run():
+        watcher.channel.send.side_effect = RuntimeError("unavailable")
+        with pytest.raises(RuntimeError):
+            await watcher.service.poll()
+        assert not watcher.store.get_setting("bank_apr_rates")
+        watcher.channel.send.side_effect = None
+        await watcher.service.poll()
+        await watcher.service.poll()
+        assert watcher.channel.send.await_count == 2
 
     asyncio.run(run())
 
@@ -179,12 +204,16 @@ def test_configuring_and_disabling_channel_resets_baseline(watcher):
         interaction = SimpleNamespace(guild=guild, response=SimpleNamespace(send_message=AsyncMock()))
         command = watcher.bot.tree.get_command("bankapr").get_command("channel")
         watcher.store.set_setting("bank_apr_rates", json.dumps(RATES))
+        watcher.store.set_setting("bank_apr_announced_channel_id", "555")
         await command.callback(interaction, channel, False)
         assert watcher.store.get_setting("bank_apr_channel_id") == "777"
         assert watcher.store.get_setting("bank_apr_rates") == ""
+        assert watcher.store.get_setting("bank_apr_announced_channel_id") == ""
         watcher.store.set_setting("bank_apr_rates", json.dumps(RATES))
+        watcher.store.set_setting("bank_apr_announced_channel_id", "777")
         await command.callback(interaction, None, True)
         assert watcher.store.get_setting("bank_apr_channel_id") == ""
         assert watcher.store.get_setting("bank_apr_rates") == ""
+        assert watcher.store.get_setting("bank_apr_announced_channel_id") == ""
 
     asyncio.run(run())

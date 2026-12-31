@@ -102,10 +102,13 @@ class DiscordBankApr:
             return
         saved = self.store.get_setting("bank_apr_rates")
         previous = bank_rates({"bank": json.loads(saved)}) if saved else None
-        if previous is not None and previous != rates:
+        announced_channel = self.store.get_setting("bank_apr_announced_channel_id")
+        if announced_channel != channel_id or previous is None or previous != rates:
             channel = self.bot.get_channel(int(channel_id)) or await self.bot.fetch_channel(int(channel_id))
             await channel.send(embed=rates_embed(rates, previous=previous), allowed_mentions=discord.AllowedMentions.none())
         self.store.set_setting("bank_apr_rates", json.dumps(rates, sort_keys=True))
+        if announced_channel != channel_id:
+            self.store.set_setting("bank_apr_announced_channel_id", channel_id)
 
     def start(self):
         if self.task is None or self.task.done():
@@ -174,6 +177,7 @@ class DiscordBankApr:
             if disable:
                 self.store.set_setting("bank_apr_channel_id", "")
                 self.store.set_setting("bank_apr_rates", "")
+                self.store.set_setting("bank_apr_announced_channel_id", "")
                 self.wakeup.set()
                 await interaction.response.send_message("Bank APR alerts disabled.", ephemeral=True)
                 return
@@ -193,10 +197,12 @@ class DiscordBankApr:
                 return
             if self.store.get_setting("bank_apr_channel_id") != str(channel.id):
                 self.store.set_setting("bank_apr_rates", "")
+                self.store.set_setting("bank_apr_announced_channel_id", "")
             self.store.set_setting("bank_apr_channel_id", str(channel.id))
             self.wakeup.set()
             await interaction.response.send_message(
-                f"Bank APR changes will be posted to {channel.mention} after an hourly check.", ephemeral=True,
+                f"Bank APR alerts go to {channel.mention}. Current rates post when first enabled, then changes after hourly checks.",
+                ephemeral=True,
                 allowed_mentions=discord.AllowedMentions.none(),
             )
 
